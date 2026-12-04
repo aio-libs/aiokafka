@@ -331,6 +331,7 @@ class AIOKafkaProducer:
             loop=loop,
             linger_ms=linger_ms,
             listeners=listeners,
+            max_request_size=max_request_size,
         )
         self._sender = Sender(
             self.client,

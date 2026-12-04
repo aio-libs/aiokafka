@@ -15,6 +15,7 @@ from aiokafka.errors import (
     NodeNotReadyError,
     NoError,
     NotCoordinatorError,
+    NotEnoughReplicasError,
     OperationNotAttempted,
     ProducerFenced,
     RequestTimedOutError,
@@ -851,3 +852,96 @@ class TestSender(KafkaIntegrationTestCase):
         batch_mock.done.assert_not_called()
         self.assertNotEqual(batch_mock.failure.call_count, 0)
         self.assertEqual(send_handler._to_reenqueue, [])
+
+    async def _setup_limited_sender(self, max_request_size, respond):
+        """Start a sender whose produce requests are answered by
+        ``await respond(partitions)``, a list of error types, instead of the
+        broker. Returns the accumulator and the partitions of each request."""
+        client = AIOKafkaClient(bootstrap_servers=self.hosts)
+        await client.bootstrap()
+        self.add_cleanup(client.close)
+        await self.wait_topic(client, self.topic)
+
+        ma = MessageAccumulator(
+            client.cluster, 1000, 0, 30, max_request_size=max_request_size
+        )
+        sender = Sender(
+            client,
+            acks=-1,
+            txn_manager=None,
+            message_accumulator=ma,
+            retry_backoff_ms=10,
+            request_timeout_ms=40000,
+        )
+        self.add_cleanup(sender.close)
+
+        requests = []
+        client_send = client.send
+
+        async def send(node_id, request, **kwargs):
+            if not isinstance(request, ProduceRequest):
+                return await client_send(node_id, request, **kwargs)
+            partitions = [p for _, parts in request._topics for p, _ in parts]
+            requests.append(partitions)
+            errors = await respond(partitions)
+            return ProduceResponse_v4(
+                throttle_time_ms=0,
+                topics=[
+                    (
+                        self.topic,
+                        [
+                            (p, e.errno, 0, -1)
+                            for p, e in zip(partitions, errors, strict=True)
+                        ],
+                    )
+                ],
+            )
+
+        client.send = send
+        return sender, ma, requests
+
+    @run_until_complete
+    async def test_sender_respects_max_request_size(self):
+        async def respond(partitions):
+            return [NoError for _ in partitions]
+
+        # A 100 byte record makes a batch of under 300 bytes: one fits, two don't
+        sender, ma, requests = await self._setup_limited_sender(300, respond)
+        futures = [
+            await ma.add_message(
+                TopicPartition(self.topic, partition), None, b"x" * 100, timeout=2
+            )
+            for partition in (0, 1)
+        ]
+        await sender.start()
+        await asyncio.gather(*futures)
+        self.assertEqual(requests, [[0], [1]])
+
+    @run_until_complete
+    async def test_sender_max_request_size_retry_does_not_starve(self):
+        tp0 = TopicPartition(self.topic, 0)
+        tp1 = TopicPartition(self.topic, 1)
+        value = b"x" * 100
+        futures = []
+
+        async def respond(partitions):
+            if not futures[1:]:
+                # While partition 0's first batch is in flight, partition 0
+                # gets a newer batch and partition 1 its first
+                futures.append(await ma.add_message(tp0, None, value, timeout=2))
+                futures.append(await ma.add_message(tp1, None, value, timeout=2))
+            # Partition 0 keeps failing until partition 1 has been sent
+            tp1_sent = futures[2].done()
+            return [
+                NotEnoughReplicasError if p == 0 and not tp1_sent else NoError
+                for p in partitions
+            ]
+
+        sender, ma, requests = await self._setup_limited_sender(300, respond)
+        futures.append(await ma.add_message(tp0, None, value, timeout=2))
+        await sender.start()
+
+        # The newer batches are only queued once the first one is sent
+        await asyncio.wait_for(futures[0], timeout=5)
+        await asyncio.wait_for(asyncio.gather(*futures), timeout=5)
+        self.assertEqual(requests, [[0], [0], [1], [0], [0]])
