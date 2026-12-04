@@ -400,10 +400,12 @@ class MessageAccumulator:
         loop=None,
         linger_ms=0,
         listeners=(),
+        max_request_size=None,
     ):
         if loop is None:
             loop = asyncio.get_running_loop()
         self._loop = loop
+        self._max_request_size = max_request_size
         self._batches = collections.defaultdict(collections.deque)
         self._pending_batches = set()
         self._cluster = cluster
@@ -550,6 +552,9 @@ class MessageAccumulator:
         batch.drain_ready()
         if len(self._batches[tp]) == 0:
             del self._batches[tp]
+        else:
+            # Move behind other partitions, so retries can't starve them
+            self._batches[tp] = self._batches.pop(tp)
         self._pending_batches.add(batch)
 
         if not_retry:
@@ -569,6 +574,7 @@ class MessageAccumulator:
     def drain_by_nodes(self, ignore_nodes, muted_partitions=frozenset()):
         """Group batches by leader to partition nodes."""
         nodes = collections.defaultdict(dict)
+        node_sizes = collections.Counter()
         unknown_leaders_exist = False
         remaining_linger_time = None
         for tp in list(self._batches.keys()):
@@ -602,11 +608,20 @@ class MessageAccumulator:
                 )
                 continue
 
+            batch_size = self._batches[tp][0]._builder.size()
+            if (
+                self._max_request_size is not None
+                and nodes.get(leader)
+                and node_sizes[leader] + batch_size > self._max_request_size
+            ):
+                continue
+
             batch = self._pop_batch(tp)
             # We can get an empty batch here if all `append()` calls failed
             # with validation...
             if not batch.is_empty():
                 nodes[leader][tp] = batch
+                node_sizes[leader] += batch_size
                 batch.mark_dispatched()
             else:
                 # XXX: use something more graceful. We just want to trigger
