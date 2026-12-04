@@ -6,12 +6,14 @@ from unittest import mock
 
 import pytest
 
+from aiokafka.abc import AbstractTokenProvider
 from aiokafka.conn import AIOKafkaConnection, create_conn
 from aiokafka.errors import (
     CorrelationIdError,
     IllegalSaslStateError,
     KafkaConnectionError,
     NoError,
+    SaslAuthenticationFailed,
     UnknownError,
     UnsupportedSaslMechanismError,
 )
@@ -396,6 +398,94 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
         with self.assertRaises(UnknownError):
             await conn._do_sasl_handshake()
         self.assertTrue(close_mock.call_count)
+
+    async def _oauth_handshake(self, auth_responses, handshake_version=1):
+        """Run an OAUTHBEARER handshake against canned auth responses, each an
+        (error type, error message, auth bytes) tuple. Returns the connection
+        and the auth payloads the client sent."""
+
+        class TokenProvider(AbstractTokenProvider):
+            async def token(self):
+                return "token"
+
+        conn = AIOKafkaConnection(
+            host=self.kafka_host,
+            port=self.kafka_port,
+            security_protocol="SASL_PLAINTEXT",
+            sasl_mechanism="OAUTHBEARER",
+            sasl_oauth_token_provider=TokenProvider(),
+        )
+        conn.close = mock.MagicMock()
+        responses = iter(auth_responses)
+        payloads = []
+
+        async def mock_send(request, expect_response=True):
+            if request.API_KEY == SaslHandShakeRequest.API_KEY:
+                response_class = (
+                    SaslHandShakeResponse_v1
+                    if handshake_version
+                    else SaslHandShakeResponse_v0
+                )
+                return response_class(
+                    error_code=NoError.errno, enabled_mechanisms=["OAUTHBEARER"]
+                )
+            payloads.append(request._payload)
+            error_type, error_message, auth_bytes = next(responses)
+            return SaslAuthenticateResponse_v0(
+                error_code=error_type.errno,
+                error_message=error_message,
+                sasl_auth_bytes=auth_bytes,
+            )
+
+        async def mock_sasl_send(payload, expect_response):
+            payloads.append(payload)
+            _, _, auth_bytes = next(responses)
+            return auth_bytes
+
+        conn.send = mock.Mock(side_effect=mock_send)
+        conn._send_sasl_token = mock.Mock(side_effect=mock_sasl_send)
+        return conn, payloads
+
+    @run_until_complete
+    async def test__do_sasl_handshake_oauthbearer(self):
+        conn, payloads = await self._oauth_handshake([(NoError, None, b"")])
+
+        await conn._do_sasl_handshake()
+        self.assertEqual(payloads, [b"n,,\x01auth=Bearer token\x01\x01"])
+        conn.close.assert_not_called()
+
+    @run_until_complete
+    async def test__do_sasl_handshake_oauthbearer_rejected(self):
+        error = '{"status":"invalid_token"}'
+        conn, payloads = await self._oauth_handshake(
+            [
+                # RFC 7628: the server rejects the token with an error
+                # challenge, then fails the authentication after our %x01
+                (NoError, None, error.encode()),
+                (SaslAuthenticationFailed, error, b""),
+            ]
+        )
+
+        with self.assertRaises(SaslAuthenticationFailed) as cm:
+            await conn._do_sasl_handshake()
+        self.assertIn(error, str(cm.exception))
+        self.assertEqual(payloads[1:], [b"\x01"])
+        self.assertTrue(conn.close.call_count)
+
+    @run_until_complete
+    async def test__do_sasl_handshake_oauthbearer_rejected_without_failure(self):
+        # The client fails the authentication itself if the server doesn't
+        error = '{"status":"invalid_token"}'
+        for handshake_version in (0, 1):
+            conn, payloads = await self._oauth_handshake(
+                [(NoError, None, error.encode()), (NoError, None, b"")],
+                handshake_version=handshake_version,
+            )
+
+            with self.assertRaises(SaslAuthenticationFailed) as cm:
+                await conn._do_sasl_handshake()
+            self.assertIn(error, str(cm.exception))
+            self.assertEqual(payloads[1:], [b"\x01"])
 
     @run_until_complete
     async def test__send_sasl_token(self):

@@ -17,6 +17,10 @@ Bugfixes:
   failures or immediately after startup (issues #647, #974, #1210).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Fail ``OAUTHBEARER`` authentication with ``SaslAuthenticationFailed`` when
+  the broker rejects the token. Previously the connection was treated as
+  authenticated, and later requests failed with misleading metadata errors
+  (issue #1225).
 
 Breaking changes:
 
