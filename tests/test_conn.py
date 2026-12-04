@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import struct
+import unittest
 from typing import Any
 from unittest import mock
 
@@ -399,6 +400,50 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
             await conn._do_sasl_handshake()
         self.assertTrue(close_mock.call_count)
 
+    @run_until_complete
+    async def test__send_sasl_token(self):
+        # Before Kafka 1.0.0 SASL was performed on the wire without
+        # KAFKA_HEADER in the protocol. So we needed another private
+        # function to send `raw` data with only length prefixed
+
+        # setup connection with mocked transport and protocol
+        conn = AIOKafkaConnection(host="", port=9999)
+        conn.close = mock.MagicMock()
+        conn._writer = mock.MagicMock()
+        out_buffer = []
+        conn._writer.write = mock.Mock(side_effect=out_buffer.append)
+        conn._reader = mock.MagicMock()
+        self.assertEqual(len(conn._requests), 0)
+
+        # Successful send
+        fut = conn._send_sasl_token(b"Super data")
+        self.assertEqual(b"".join(out_buffer), b"\x00\x00\x00\nSuper data")
+        self.assertEqual(len(conn._requests), 1)
+        out_buffer.clear()
+
+        # Resolve the request
+        conn._requests[0][2].set_result(None)
+        conn._requests.clear()
+        await fut
+
+        # Broken pipe error
+        conn._writer.write.side_effect = OSError
+        with self.assertRaises(KafkaConnectionError):
+            conn._send_sasl_token(b"Super data")
+        self.assertEqual(out_buffer, [])
+        self.assertEqual(len(conn._requests), 0)
+        self.assertEqual(conn.close.call_count, 1)
+
+        conn._writer = None
+        with self.assertRaises(KafkaConnectionError):
+            conn._send_sasl_token(b"Super data")
+        # We don't need to close 2ce
+        self.assertEqual(conn.close.call_count, 1)
+
+
+# These only use mocked broker responses, so they run without Kafka.
+@pytest.mark.usefixtures("setup_test_class_serverless")
+class ConnOAuthTest(unittest.TestCase):
     async def _oauth_handshake(self, auth_responses, handshake_version=1):
         """Run an OAUTHBEARER handshake against canned auth responses, each an
         (error type, error message, auth bytes) tuple. Returns the connection
@@ -409,8 +454,8 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
                 return "token"
 
         conn = AIOKafkaConnection(
-            host=self.kafka_host,
-            port=self.kafka_port,
+            host="localhost",
+            port=9092,
             security_protocol="SASL_PLAINTEXT",
             sasl_mechanism="OAUTHBEARER",
             sasl_oauth_token_provider=TokenProvider(),
@@ -486,43 +531,3 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
                 await conn._do_sasl_handshake()
             self.assertIn(error, str(cm.exception))
             self.assertEqual(payloads[1:], [b"\x01"])
-
-    @run_until_complete
-    async def test__send_sasl_token(self):
-        # Before Kafka 1.0.0 SASL was performed on the wire without
-        # KAFKA_HEADER in the protocol. So we needed another private
-        # function to send `raw` data with only length prefixed
-
-        # setup connection with mocked transport and protocol
-        conn = AIOKafkaConnection(host="", port=9999)
-        conn.close = mock.MagicMock()
-        conn._writer = mock.MagicMock()
-        out_buffer = []
-        conn._writer.write = mock.Mock(side_effect=out_buffer.append)
-        conn._reader = mock.MagicMock()
-        self.assertEqual(len(conn._requests), 0)
-
-        # Successful send
-        fut = conn._send_sasl_token(b"Super data")
-        self.assertEqual(b"".join(out_buffer), b"\x00\x00\x00\nSuper data")
-        self.assertEqual(len(conn._requests), 1)
-        out_buffer.clear()
-
-        # Resolve the request
-        conn._requests[0][2].set_result(None)
-        conn._requests.clear()
-        await fut
-
-        # Broken pipe error
-        conn._writer.write.side_effect = OSError
-        with self.assertRaises(KafkaConnectionError):
-            conn._send_sasl_token(b"Super data")
-        self.assertEqual(out_buffer, [])
-        self.assertEqual(len(conn._requests), 0)
-        self.assertEqual(conn.close.call_count, 1)
-
-        conn._writer = None
-        with self.assertRaises(KafkaConnectionError):
-            conn._send_sasl_token(b"Super data")
-        # We don't need to close 2ce
-        self.assertEqual(conn.close.call_count, 1)
