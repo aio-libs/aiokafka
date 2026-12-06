@@ -1,8 +1,35 @@
+from typing import Literal
+
 import pytest
 
 from aiokafka.errors import CorruptRecordException
 from aiokafka.record import MemoryRecords
 from aiokafka.record._protocols import DefaultRecordProtocol, LegacyRecordProtocol
+from aiokafka.record.default_records import DefaultRecordBatchBuilder
+from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
+
+
+@pytest.mark.parametrize("magic", [0, 1, 2])
+def test_decompressed_batch_limit(magic: Literal[0, 1, 2]) -> None:
+    value = b"x" * 1000
+    if magic != 2:
+        legacy_builder = LegacyRecordBatchBuilder(magic, 1, 10000)
+        legacy_builder.append(0, 0, None, value)
+        data = bytes(legacy_builder.build())
+    else:
+        default_builder = DefaultRecordBatchBuilder(2, 1, False, -1, -1, -1, 10000)
+        default_builder.append(0, 0, None, value, [])
+        data = bytes(default_builder.build())
+
+    batch = MemoryRecords(data, decompressed_batch_max_bytes=100).next_batch()
+    assert batch is not None
+    with pytest.raises(CorruptRecordException):
+        list(batch)
+
+    batch = MemoryRecords(data, decompressed_batch_max_bytes=2000).next_batch()
+    assert batch is not None
+    assert [record.value for record in batch] == [value]
+
 
 # This is real live data from Kafka 11 broker
 record_batch_data_v2 = [

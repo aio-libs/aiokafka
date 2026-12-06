@@ -30,6 +30,8 @@ Security:
 * Reject negative or oversized response frame lengths before reading the frame
   body. Add a strict ``receive_message_max_bytes`` limit to consumers, producers,
   and admin clients, defaulting to 100 MiB.
+* Reject compressed record batches whose decoded payload exceeds
+  ``decompressed_batch_max_bytes`` (100 MiB by default).
 
 
 0.15.0 (2026-10-28)

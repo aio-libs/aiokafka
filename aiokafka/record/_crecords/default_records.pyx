@@ -56,6 +56,7 @@
 # * Compression Type (0-2)
 
 import aiokafka.codec as codecs
+from aiokafka.codec import DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES
 from aiokafka.codec import (
     gzip_encode, snappy_encode, lz4_encode, zstd_encode,
     gzip_decode, snappy_decode, lz4_decode, zstd_decode
@@ -138,7 +139,10 @@ cdef class DefaultRecordBatch:
     CODEC_LZ4 = _ATTR_CODEC_LZ4
     CODEC_ZSTD = _ATTR_CODEC_ZSTD
 
-    def __init__(self, object buffer):
+    def __init__(self, object buffer,
+                 Py_ssize_t decompressed_batch_max_bytes=
+                 DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES):
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         PyObject_GetBuffer(buffer, &self._buffer, PyBUF_SIMPLE)
         self._decompressed = 0
         self._read_header()
@@ -147,7 +151,8 @@ cdef class DefaultRecordBatch:
 
     @staticmethod
     cdef inline DefaultRecordBatch new(
-            bytes buffer, Py_ssize_t pos, Py_ssize_t slice_end, char magic):
+            bytes buffer, Py_ssize_t pos, Py_ssize_t slice_end, char magic,
+            Py_ssize_t decompressed_batch_max_bytes):
         """ Fast constructor to initialize from C.
             NOTE: We take ownership of the Py_buffer object, so caller does not
                   need to call PyBuffer_Release.
@@ -162,6 +167,7 @@ cdef class DefaultRecordBatch:
         batch._buffer.buf = <void *> &buf[pos]
         batch._buffer.len = slice_end - pos
 
+        batch._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         batch._decompressed = 0
         batch._read_header()
         batch._pos = FIRST_RECORD_OFFSET
@@ -238,13 +244,17 @@ cdef class DefaultRecordBatch:
                     self._buffer.len - self._pos,
                     PyBUF_READ)
                 if compression_type == _ATTR_CODEC_GZIP:
-                    uncompressed = gzip_decode(data)
+                    uncompressed = gzip_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes)
                 elif compression_type == _ATTR_CODEC_SNAPPY:
-                    uncompressed = snappy_decode(data)
+                    uncompressed = snappy_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes)
                 elif compression_type == _ATTR_CODEC_LZ4:
-                    uncompressed = lz4_decode(data)
+                    uncompressed = lz4_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes)
                 elif compression_type == _ATTR_CODEC_ZSTD:
-                    uncompressed = zstd_decode(data)
+                    uncompressed = zstd_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes)
 
                 PyBuffer_Release(&self._buffer)
                 PyObject_GetBuffer(uncompressed, &self._buffer, PyBUF_SIMPLE)

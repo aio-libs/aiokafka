@@ -1,4 +1,8 @@
 import struct
+import sys
+from collections.abc import Callable
+from functools import partial
+from typing import Protocol
 
 import pytest
 
@@ -16,8 +20,66 @@ from aiokafka.codec import (
     zstd_decode,
     zstd_encode,
 )
+from aiokafka.errors import CorruptRecordException
 
 from ._testutil import random_string
+
+if sys.version_info >= (3, 12):
+    from collections.abc import Buffer
+else:
+    from typing_extensions import Buffer
+
+
+class Decoder(Protocol):
+    def __call__(self, data: Buffer, /, *, max_output_size: int) -> Buffer: ...
+
+
+@pytest.mark.parametrize(
+    "encode,decode",
+    [
+        (gzip_encode, gzip_decode),
+        pytest.param(
+            snappy_encode,
+            snappy_decode,
+            marks=pytest.mark.skipif(not has_snappy(), reason="Snappy not available"),
+            id="xerial-snappy",
+        ),
+        pytest.param(
+            partial(snappy_encode, xerial_compatible=False),
+            snappy_decode,
+            marks=pytest.mark.skipif(not has_snappy(), reason="Snappy not available"),
+            id="raw-snappy",
+        ),
+        pytest.param(
+            lz4_encode,
+            lz4_decode,
+            marks=pytest.mark.skipif(not has_lz4(), reason="LZ4 not available"),
+        ),
+        pytest.param(
+            zstd_encode,
+            zstd_decode,
+            marks=pytest.mark.skipif(not has_zstd(), reason="Zstd not available"),
+        ),
+    ],
+)
+def test_decompressed_batch_size_limit(
+    encode: Callable[[bytes], Buffer], decode: Decoder
+) -> None:
+    # Xerial Snappy splits this into multiple blocks smaller than the limit.
+    data = b"hello Kafka\n" * 4000
+    compressed = encode(data)
+
+    assert bytes(decode(compressed, max_output_size=len(data))) == data
+    with pytest.raises(CorruptRecordException, match="decompressed bytes"):
+        decode(compressed, max_output_size=len(data) - 1)
+
+
+def test_gzip_limit_counts_all_members() -> None:
+    compressed = gzip_encode(b"hello") + b"\0" + gzip_encode(b" Kafka")
+
+    assert gzip_decode(compressed, max_output_size=11) == b"hello Kafka"
+    with pytest.raises(CorruptRecordException, match="decompressed bytes"):
+        gzip_decode(compressed, max_output_size=10)
 
 
 def test_gzip() -> None:
