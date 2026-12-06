@@ -13,6 +13,7 @@ else:
 
 _XERIAL_V1_HEADER = (-126, b"S", b"N", b"A", b"P", b"P", b"Y", 0, 1, 1)
 _XERIAL_V1_FORMAT = "bccccccBii"
+_GZIP_INPUT_CHUNK_SIZE = 64 * 1024
 DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES = 100 * 1024 * 1024
 
 
@@ -66,7 +67,7 @@ def gzip_encode(payload: Buffer, compresslevel: int | None = None) -> bytes:
     return buf.getvalue()
 
 
-def _output_limit_error(codec: str, limit: int) -> CorruptRecordException:
+def _make_output_limit_error(codec: str, limit: int) -> CorruptRecordException:
     return CorruptRecordException(f"{codec} batch exceeds {limit} decompressed bytes")
 
 
@@ -84,21 +85,22 @@ def gzip_decode(
         while not decompressor.eof:
             if pos == len(data):
                 raise EOFError("Compressed file ended before the end-of-stream marker")
-            # Bound how much trailing input zlib can copy between gzip members.
-            end = min(pos + 64 * 1024, len(data))
+            # zlib copies bytes after the current member into unused_data;
+            # limit the input chunk to bound that copy.
+            end = min(pos + _GZIP_INPUT_CHUNK_SIZE, len(data))
             try:
                 chunk = decompressor.decompress(data[pos:end], remaining + 1)
             except zlib.error as exc:
                 raise gzip.BadGzipFile(str(exc)) from exc
             remaining -= len(chunk)
             if remaining < 0:
-                raise _output_limit_error("Gzip", max_output_size)
+                raise _make_output_limit_error("Gzip", max_output_size)
             if chunk:
                 chunks.append(chunk)
             pos = end - len(decompressor.unused_data)
         # Gzip permits zero padding after a member.
         while pos < len(data) and data[pos] == 0:
-            padding_and_data = bytes(data[pos : pos + 64 * 1024])
+            padding_and_data = bytes(data[pos : pos + _GZIP_INPUT_CHUNK_SIZE])
             pos += len(padding_and_data) - len(padding_and_data.lstrip(b"\0"))
     return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
@@ -189,8 +191,8 @@ def snappy_decode(
     if not has_snappy():
         raise NotImplementedError("Snappy codec is not available")
 
+    decompress = cramjam.snappy.decompress_raw
     try:
-        decompress = cramjam.snappy.decompress_raw
         if not _detect_xerial_stream(payload):
             return decompress(payload, max_output_size=max_output_size)
 
@@ -211,7 +213,7 @@ def snappy_decode(
             cursor = end
         return out.getvalue()
     except cramjam.OutputLimitExceededError as exc:
-        raise _output_limit_error("Snappy", max_output_size) from exc
+        raise _make_output_limit_error("Snappy", max_output_size) from exc
 
 
 def lz4_encode(payload: bytes, level: int = 9) -> Buffer:
@@ -238,7 +240,7 @@ def lz4_decode(
     try:
         return cramjam.lz4.decompress(payload, max_output_size=max_output_size)
     except cramjam.OutputLimitExceededError as exc:
-        raise _output_limit_error("LZ4", max_output_size) from exc
+        raise _make_output_limit_error("LZ4", max_output_size) from exc
 
 
 def zstd_encode(payload: Buffer, level: int | None = None) -> Buffer:
@@ -270,7 +272,7 @@ def zstd_decode(
             chunk = decompressor.decompress(data, max_length=remaining + 1)
             remaining -= len(chunk)
             if remaining < 0:
-                raise _output_limit_error("Zstd", max_output_size)
+                raise _make_output_limit_error("Zstd", max_output_size)
             if not decompressor.eof:
                 raise zstd.ZstdError(
                     "Compressed data ended before the end of the frame"
@@ -285,4 +287,4 @@ def zstd_decode(
     try:
         return zstd.decompress(payload, max_output_size=max_output_size)
     except cramjam.OutputLimitExceededError as exc:
-        raise _output_limit_error("Zstd", max_output_size) from exc
+        raise _make_output_limit_error("Zstd", max_output_size) from exc

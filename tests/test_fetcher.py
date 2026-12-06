@@ -18,7 +18,6 @@ from aiokafka.consumer.fetcher import (
 )
 from aiokafka.consumer.subscription_state import SubscriptionState
 from aiokafka.errors import (
-    CorruptRecordException,
     KafkaTimeoutError,
     NotLeaderForPartitionError,
     OffsetOutOfRangeError,
@@ -81,28 +80,6 @@ class TestFetcher(unittest.TestCase):
 
     def add_cleanup(self, cb_or_coro, *args, **kw):
         self._cleanup.append((cb_or_coro, args, kw))
-
-    @run_until_complete
-    async def test_decompressed_batch_limit(self):
-        client = AIOKafkaClient(bootstrap_servers=[])
-        subscriptions = SubscriptionState()
-        fetcher = Fetcher(client, subscriptions, decompressed_batch_max_bytes=100)
-        self.add_cleanup(fetcher.close)
-
-        tp = TopicPartition("test", 0)
-        subscriptions.assign_from_user({tp})
-        subscriptions.seek(tp, 0)
-        assignment = subscriptions.subscription.assignment
-        request = FetchRequest(-1, 100, 100, [("test", [(0, 0, 10000)])])
-        builder = DefaultRecordBatchBuilder(2, 1, False, -1, -1, -1, 10000)
-        builder.append(0, 0, None, b"x" * 1000, [])
-        response = FetchResponse([("test", [(0, 0, 1, bytes(builder.build()))])])
-        client.ready = mock.AsyncMock(return_value=True)
-        client.send = mock.AsyncMock(return_value=response)
-
-        await fetcher._proc_fetch_request(assignment, 0, request)
-        with self.assertRaises(CorruptRecordException):
-            fetcher._records[tp].getone()
 
     @run_until_complete
     async def test_fetcher__update_fetch_positions(self):

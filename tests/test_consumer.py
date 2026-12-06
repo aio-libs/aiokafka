@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import json
+import sys
 import time
 from contextlib import contextmanager
 from unittest import mock
@@ -25,7 +26,9 @@ from aiokafka.errors import (
     UnknownError,
 )
 from aiokafka.producer import AIOKafkaProducer
+from aiokafka.protocol.fetch import FetchRequest_v0, FetchResponse_v0
 from aiokafka.record import MemoryRecords
+from aiokafka.record.default_records import DefaultRecordBatchBuilder
 from aiokafka.structs import OffsetAndMetadata, OffsetAndTimestamp, TopicPartition
 from aiokafka.util import create_task, get_running_loop
 
@@ -39,6 +42,58 @@ from ._testutil import (
     run_in_thread,
     run_until_complete,
 )
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, False, 1.5, "100", None, sys.maxsize])
+async def test_invalid_decompressed_batch_limit(limit):
+    with pytest.raises(ValueError, match="decompressed_batch_max_bytes"):
+        AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
+
+
+@pytest.mark.parametrize("limit", [1, sys.maxsize - 1])
+async def test_decompressed_batch_limit_boundaries(limit):
+    consumer = AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
+    await consumer.stop()
+
+
+@pytest.mark.parametrize("limit,expect_error", [(100, True), (2000, False)])
+async def test_consumer_decompressed_batch_limit(limit, expect_error):
+    value = b"x" * 1000
+    builder = DefaultRecordBatchBuilder(2, 1, False, -1, -1, -1, 10000)
+    builder.append(0, 0, None, value, [])
+    response = FetchResponse_v0([("test", [(0, 0, 1, bytes(builder.build()))])])
+    request = FetchRequest_v0(-1, 100, 100, [("test", [(0, 0, 10000)])])
+
+    async def idle_fetcher(self):
+        await asyncio.Event().wait()
+
+    consumer = AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
+    consumer._client.bootstrap = mock.AsyncMock()
+    consumer._client._wait_on_metadata = mock.AsyncMock()
+    consumer._client.send = mock.AsyncMock(return_value=response)
+    coordinator = mock.Mock()
+    coordinator.close = mock.AsyncMock()
+    tp = TopicPartition("test", 0)
+    consumer.assign([tp])
+    with (
+        mock.patch.object(fetcher.Fetcher, "_fetch_requests_routine", idle_fetcher),
+        mock.patch(
+            "aiokafka.consumer.consumer.NoGroupCoordinator", return_value=coordinator
+        ),
+    ):
+        try:
+            await consumer.start()
+            consumer.seek(tp, 0)
+            assignment = consumer._subscription.subscription.assignment
+            await consumer._fetcher._proc_fetch_request(assignment, 0, request)
+            if expect_error:
+                with pytest.raises(CorruptRecordException):
+                    await asyncio.wait_for(consumer.getone(), timeout=1)
+            else:
+                record = await asyncio.wait_for(consumer.getone(), timeout=1)
+                assert record.value == value
+        finally:
+            await consumer.stop()
 
 
 class TestConsumerIntegration(KafkaIntegrationTestCase):
