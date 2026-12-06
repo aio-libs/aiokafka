@@ -1,3 +1,4 @@
+import importlib
 import struct
 import sys
 from collections.abc import Callable
@@ -65,7 +66,8 @@ class Decoder(Protocol):
 def test_decompressed_batch_size_limit(
     encode: Callable[[bytes], Buffer], decode: Decoder
 ) -> None:
-    # Xerial Snappy splits this into multiple blocks smaller than the limit.
+    # Xerial Snappy splits the 48,000 bytes into two blocks, so this also
+    # checks that the limit applies to their combined decompressed size.
     data = b"hello Kafka\n" * 4000
     compressed = encode(data)
 
@@ -80,6 +82,23 @@ def test_gzip_limit_counts_all_members() -> None:
     assert gzip_decode(compressed, max_output_size=11) == b"hello Kafka"
     with pytest.raises(CorruptRecordException, match="decompressed bytes"):
         gzip_decode(compressed, max_output_size=10)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="Uses stdlib Zstd")
+def test_zstd_limit_counts_all_frames() -> None:
+    compressed = bytes(zstd_encode(b"hello")) + bytes(zstd_encode(b" Kafka"))
+
+    assert bytes(zstd_decode(compressed, max_output_size=11)) == b"hello Kafka"
+    with pytest.raises(CorruptRecordException, match="decompressed bytes"):
+        zstd_decode(compressed, max_output_size=10)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="Uses stdlib Zstd")
+def test_truncated_zstd_frame() -> None:
+    zstd = importlib.import_module("compression.zstd")
+    compressed = bytes(zstd_encode(b"hello Kafka"))
+    with pytest.raises(zstd.ZstdError, match="before the end of the frame"):
+        zstd_decode(compressed[:-1])
 
 
 def test_gzip() -> None:
@@ -146,6 +165,22 @@ def test_snappy_decode_xerial() -> None:
         + random_snappy2
     )
     assert bytes(snappy_decode(to_test)) == (b"SNAPPY" * 50) + (b"XERIAL" * 50)
+
+
+@pytest.mark.skipif(not has_snappy(), reason="Snappy not available")
+@pytest.mark.parametrize(
+    "block",
+    [
+        b"\x00",  # Incomplete length header.
+        struct.pack("!i", 0),  # Zero length.
+        struct.pack("!i", -1),  # Negative length.
+        struct.pack("!i", 2) + b"\x00",  # Length exceeds available data.
+    ],
+)
+def test_invalid_xerial_snappy_block(block: bytes) -> None:
+    header = b"\x82SNAPPY\x00\x00\x00\x00\x01\x00\x00\x00\x01"
+    with pytest.raises(CorruptRecordException):
+        snappy_decode(header + block)
 
 
 @pytest.mark.skipif(not has_snappy(), reason="Snappy not available")

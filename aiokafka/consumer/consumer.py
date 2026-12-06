@@ -103,12 +103,12 @@ class AIOKafkaConsumer:
             excluding the four-byte length prefix. Negative or oversized frames
             close the connection. Allow room for fetch data and protocol overhead,
             including a first batch larger than the requested fetch limits.
-            This is a strict cap and does not limit decompressed record size.
+            This is a strict cap. For decompressed batches, see
+            ``decompressed_batch_max_bytes``.
             Default: 104857600 (100 MiB).
         decompressed_batch_max_bytes (int): Maximum decompressed payload size
             of a single compressed record batch. Batches exceeding this limit
-            raise CorruptRecordException and cannot be consumed until the limit
-            is increased or the data is changed. Default: 104857600 (100 MiB).
+            raise CorruptRecordException. Default: 104857600 (100 MiB).
         retry_backoff_ms (int): Milliseconds to backoff when retrying on
             errors. Default: 100.
         auto_offset_reset (str): A policy for resetting offsets on
