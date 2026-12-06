@@ -26,9 +26,7 @@ from aiokafka.errors import (
     UnknownError,
 )
 from aiokafka.producer import AIOKafkaProducer
-from aiokafka.protocol.fetch import FetchRequest_v0, FetchResponse_v0
 from aiokafka.record import MemoryRecords
-from aiokafka.record.default_records import DefaultRecordBatchBuilder
 from aiokafka.structs import OffsetAndMetadata, OffsetAndTimestamp, TopicPartition
 from aiokafka.util import create_task, get_running_loop
 
@@ -54,46 +52,6 @@ async def test_invalid_decompressed_batch_limit(limit):
 async def test_decompressed_batch_limit_boundaries(limit):
     consumer = AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
     await consumer.stop()
-
-
-@pytest.mark.parametrize("limit,expect_error", [(100, True), (2000, False)])
-async def test_consumer_decompressed_batch_limit(limit, expect_error):
-    value = b"x" * 1000
-    builder = DefaultRecordBatchBuilder(2, 1, False, -1, -1, -1, 10000)
-    builder.append(0, 0, None, value, [])
-    response = FetchResponse_v0([("test", [(0, 0, 1, bytes(builder.build()))])])
-    request = FetchRequest_v0(-1, 100, 100, [("test", [(0, 0, 10000)])])
-
-    async def idle_fetcher(self):
-        await asyncio.Event().wait()
-
-    consumer = AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
-    consumer._client.bootstrap = mock.AsyncMock()
-    consumer._client._wait_on_metadata = mock.AsyncMock()
-    consumer._client.send = mock.AsyncMock(return_value=response)
-    coordinator = mock.Mock()
-    coordinator.close = mock.AsyncMock()
-    tp = TopicPartition("test", 0)
-    consumer.assign([tp])
-    with (
-        mock.patch.object(fetcher.Fetcher, "_fetch_requests_routine", idle_fetcher),
-        mock.patch(
-            "aiokafka.consumer.consumer.NoGroupCoordinator", return_value=coordinator
-        ),
-    ):
-        try:
-            await consumer.start()
-            consumer.seek(tp, 0)
-            assignment = consumer._subscription.subscription.assignment
-            await consumer._fetcher._proc_fetch_request(assignment, 0, request)
-            if expect_error:
-                with pytest.raises(CorruptRecordException):
-                    await asyncio.wait_for(consumer.getone(), timeout=1)
-            else:
-                record = await asyncio.wait_for(consumer.getone(), timeout=1)
-                assert record.value == value
-        finally:
-            await consumer.stop()
 
 
 class TestConsumerIntegration(KafkaIntegrationTestCase):
@@ -513,6 +471,28 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
             consumer.subscribe("some_topic")  # should be a list
         with self.assertRaises(TypeError):
             consumer.subscribe(topics=["some_topic"], listener=object())
+
+    @run_until_complete
+    async def test_consumer_decompressed_batch_limit(self):
+        # The compressed batch is small, but its decompressed size exceeds 100 bytes.
+        value = b"x" * 1000
+        async with AIOKafkaProducer(
+            bootstrap_servers=self.hosts, compression_type="gzip"
+        ) as producer:
+            await self.wait_topic(producer.client, self.topic)
+            await producer.send_and_wait(self.topic, value, partition=0)
+
+        consumer = await self.consumer_factory(
+            group=None, decompressed_batch_max_bytes=100
+        )
+        with self.assertRaises(CorruptRecordException):
+            await asyncio.wait_for(consumer.getone(), timeout=10)
+
+        consumer = await self.consumer_factory(
+            group=None, decompressed_batch_max_bytes=2000
+        )
+        record = await asyncio.wait_for(consumer.getone(), timeout=10)
+        self.assertEqual(record.value, value)
 
     # TODO Use `@pytest.mark.parametrize()` after moving to pytest-asyncio
     async def _test_compress_decompress(self, compression_type):
