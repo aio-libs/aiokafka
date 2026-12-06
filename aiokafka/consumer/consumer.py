@@ -96,7 +96,8 @@ class AIOKafkaConsumer:
             happens, the consumer can get stuck trying to fetch a large
             message on a certain partition. Default: 1048576.
         max_poll_records (int): The maximum number of records returned in a
-            single call to :meth:`.getmany`. Defaults ``None``, no limit.
+            single call to :meth:`.getmany`. Defaults to 500. Set to ``None``
+            for no limit.
         request_timeout_ms (int): Client request timeout in milliseconds.
             Default: 40000.
         receive_message_max_bytes (int): Maximum response frame size in bytes,
@@ -266,7 +267,7 @@ class AIOKafkaConsumer:
         session_timeout_ms=10000,
         heartbeat_interval_ms=3000,
         consumer_timeout_ms=200,
-        max_poll_records=None,
+        max_poll_records=500,
         ssl_context=None,
         security_protocol="PLAINTEXT",
         api_version=None,
