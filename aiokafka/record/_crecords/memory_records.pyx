@@ -20,6 +20,7 @@
 # So we can iterate over batches just by knowing offsets of Length. Magic is
 # used to construct the correct class for Batch itself.
 
+from aiokafka.codec import DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES
 from aiokafka.errors import CorruptRecordException
 
 from .default_records cimport DefaultRecordBatch
@@ -44,8 +45,12 @@ cdef class MemoryRecords:
     cdef:
         bytes _buffer
         Py_ssize_t _pos
+        Py_ssize_t _decompressed_batch_max_bytes
 
-    def __init__(self, bytes bytes_data):
+    def __init__(self, bytes bytes_data,
+                 Py_ssize_t decompressed_batch_max_bytes=
+                 DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES):
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         self._buffer = bytes_data
         self._pos = 0
 
@@ -83,9 +88,13 @@ cdef class MemoryRecords:
 
         magic = buf[MAGIC_OFFSET]
         if magic < 2:
-            return LegacyRecordBatch.new(self._buffer, pos, slice_end, magic)
+            return LegacyRecordBatch.new(
+                self._buffer, pos, slice_end, magic,
+                self._decompressed_batch_max_bytes)
         else:
-            return DefaultRecordBatch.new(self._buffer, pos, slice_end, magic)
+            return DefaultRecordBatch.new(
+                self._buffer, pos, slice_end, magic,
+                self._decompressed_batch_max_bytes)
 
     def has_next(self):
         cdef:
