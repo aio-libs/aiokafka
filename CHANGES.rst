@@ -20,6 +20,8 @@ Bugfixes:
 
 Breaking changes:
 
+* Change the default ``max_poll_records`` for ``AIOKafkaConsumer`` from no
+  limit to 500. Set it to ``None`` to retain the previous behavior.
 * Replace the experimental ``ProducerMetricsCollector`` / ``metrics_collector``
   API released in 0.15.0 with ``ProducerListener`` / ``listeners=[listener]``
   and remove the ``aiokafka.metrics`` module, without compatibility aliases

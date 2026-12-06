@@ -730,6 +730,25 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         self.assertEqual(rmsg1.timestamp_type, 0)
 
     @run_until_complete
+    async def test_default_max_poll_records(self):
+        async with AIOKafkaProducer(bootstrap_servers=self.hosts) as producer:
+            await self.wait_topic(producer.client, self.topic)
+            batch = producer.create_batch()
+            for i in range(501):
+                batch.append(key=None, value=str(i).encode(), timestamp=None)
+            await (await producer.send_batch(batch, topic=self.topic, partition=0))
+
+        consumer = await self.consumer_factory(group=None)
+        records = await consumer.getmany(timeout_ms=10000)
+        self.assertEqual(sum(map(len, records.values())), 500)
+        records = await consumer.getmany(timeout_ms=10000)
+        self.assertEqual(sum(map(len, records.values())), 1)
+
+        consumer = await self.consumer_factory(group=None, max_poll_records=None)
+        records = await consumer.getmany(timeout_ms=10000)
+        self.assertEqual(sum(map(len, records.values())), 501)
+
+    @run_until_complete
     async def test_max_poll_records(self):
         await self.send_messages(0, list(range(100)))
 
