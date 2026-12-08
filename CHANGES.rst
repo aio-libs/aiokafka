@@ -21,8 +21,9 @@ Bugfixes:
   the Java client, only batch sizes are counted, so a request can still exceed
   the limit by its framing (a few bytes per partition) or when compression
   makes a batch larger, and a batch larger than the limit is still sent on its
-  own. Raise ``max_request_size`` if you relied on larger requests
-  (issue #1223).
+  own. Also as in Java, a request stops at the first batch that doesn't fit,
+  so later batches for that broker can't overtake it. Raise
+  ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
 

@@ -575,6 +575,7 @@ class MessageAccumulator:
         """Group batches by leader to partition nodes."""
         nodes = collections.defaultdict(dict)
         node_sizes = collections.Counter()
+        full_nodes = set()
         unknown_leaders_exist = False
         remaining_linger_time = None
         for tp in list(self._batches.keys()):
@@ -595,7 +596,7 @@ class MessageAccumulator:
                     batch.failure(exception=err)
                 unknown_leaders_exist = True
                 continue
-            elif ignore_nodes and leader in ignore_nodes:
+            elif (ignore_nodes and leader in ignore_nodes) or leader in full_nodes:
                 continue
 
             batch_remaining_linger = self._batches[tp][0].remaining_linger()
@@ -614,6 +615,7 @@ class MessageAccumulator:
                 and nodes.get(leader)
                 and node_sizes[leader] + batch_size > self._max_request_size
             ):
+                full_nodes.add(leader)
                 continue
 
             batch = self._pop_batch(tp)

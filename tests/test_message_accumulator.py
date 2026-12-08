@@ -403,6 +403,33 @@ class TestMessageAccumulator(unittest.TestCase):
         self.assertFalse(ma._batches)
 
     @run_until_complete
+    async def test_drain_by_nodes_max_request_size_keeps_batch_order(self):
+        tps = [TopicPartition("test-topic", i) for i in range(4)]
+        small = b"x" * 100
+        limit = 2 * await self._batch_size(small)
+        # tps[3] is on another node
+        leaders = dict.fromkeys(tps[:3], 0) | {tps[3]: 1}
+        ma = MessageAccumulator(
+            self._cluster(leaders), 1000, 0, 30, max_request_size=limit
+        )
+        await ma.add_message(tps[0], None, small, timeout=2)
+        await ma.add_message(tps[1], None, b"x" * 200, timeout=2)
+        await ma.add_message(tps[2], None, small, timeout=2)
+        await ma.add_message(tps[3], None, small, timeout=2)
+
+        # tps[1] doesn't fit next to tps[0]. tps[2] would, but mustn't
+        # overtake it. Node 1's request is not affected
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[:1])
+        self.assertEqual(list(batches[1]), tps[3:])
+
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[1:2])
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[2:3])
+        self.assertFalse(ma._batches)
+
+    @run_until_complete
     async def test_drain_by_nodes_without_max_request_size(self):
         tps = [TopicPartition("test-topic", i) for i in range(3)]
         ma = await self._accumulator(dict.fromkeys(tps, 0), b"x" * 100, None)
