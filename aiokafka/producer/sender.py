@@ -18,6 +18,7 @@ from aiokafka.errors import (
     NotCoordinatorError,
     OperationNotAttempted,
     OutOfOrderSequenceNumber,
+    ProducerClosed,
     ProducerFenced,
     RequestTimedOutError,
     TopicAuthorizationFailedError,
@@ -62,6 +63,7 @@ class Sender:
 
         self._message_accumulator = message_accumulator
         self._sender_task = None
+        self._closing = False
         self._in_flight = set()
         self._muted_partitions = set()
         self._coordinators = {}
@@ -79,8 +81,20 @@ class Sender:
         will never be delivered as well as fail transaction
         """
         if task.cancelled():
-            return
-        task_exception = task.exception()
+            if self._closing:
+                # We cancelled the task ourselves in ``close()``. Pending
+                # batches were already flushed by the producer, so there is
+                # nothing to fail here.
+                return
+            # Somebody outside of the producer cancelled the sender task, for
+            # example by cancelling every task of the running loop. Nothing
+            # will deliver the pending batches anymore, so fail them instead
+            # of leaving the callers waiting forever.
+            task_exception = ProducerClosed(
+                "Sender task was cancelled, messages will never be delivered"
+            )
+        else:
+            task_exception = task.exception()
 
         if task_exception is not None:
             self._message_accumulator.fail_all(task_exception)
@@ -92,6 +106,7 @@ class Sender:
         return self._sender_task
 
     async def close(self):
+        self._closing = True
         if self._sender_task is not None and not self._sender_task.done():
             await cancel_and_wait(self._sender_task)
 

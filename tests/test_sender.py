@@ -1,5 +1,9 @@
 import asyncio
+import contextlib
+import unittest
 from unittest import mock
+
+import pytest
 
 from aiokafka.client import AIOKafkaClient, ConnectionGroup, CoordinationType
 from aiokafka.errors import (
@@ -16,6 +20,7 @@ from aiokafka.errors import (
     NoError,
     NotCoordinatorError,
     OperationNotAttempted,
+    ProducerClosed,
     ProducerFenced,
     RequestTimedOutError,
     TopicAuthorizationFailedError,
@@ -851,3 +856,57 @@ class TestSender(KafkaIntegrationTestCase):
         batch_mock.done.assert_not_called()
         self.assertNotEqual(batch_mock.failure.call_count, 0)
         self.assertEqual(send_handler._to_reenqueue, [])
+
+
+@pytest.mark.usefixtures("setup_test_class_serverless")
+class TestSenderCancellation(unittest.TestCase):
+    async def _setup_sender(self):
+        client = AIOKafkaClient(bootstrap_servers=[])
+        ma = MessageAccumulator(client.cluster, 1000, 0, 30)
+        sender = Sender(
+            client,
+            acks=1,
+            txn_manager=None,
+            message_accumulator=ma,
+            retry_backoff_ms=100,
+            request_timeout_ms=40000,
+        )
+        await sender.start()
+        return client, ma, sender
+
+    @run_until_complete
+    async def test_sender_cancelled_from_outside_fails_pending_batches(self):
+        client, ma, sender = await self._setup_sender()
+        tp = TopicPartition("test-topic", 0)
+        fut = await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        # Emulate an outside actor cancelling every task of the running loop,
+        # which includes the background sender task.
+        sender.sender_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sender.sender_task
+
+        # The batch will never be delivered, so the caller has to be told
+        # instead of waiting forever. The timeout keeps a regression a failure
+        # rather than a hanging test.
+        with self.assertRaises(ProducerClosed):
+            await asyncio.wait_for(fut, 5)
+        with self.assertRaises(ProducerClosed):
+            await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        await sender.close()
+        await client.close()
+
+    @run_until_complete
+    async def test_sender_close_keeps_pending_batches(self):
+        client, ma, sender = await self._setup_sender()
+        tp = TopicPartition("test-topic", 0)
+        fut = await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        # `close()` is the producer shutting the sender down on purpose, after
+        # the accumulator was already flushed. Pending batches stay untouched.
+        await sender.close()
+
+        self.assertFalse(fut.done())
+
+        await client.close()
