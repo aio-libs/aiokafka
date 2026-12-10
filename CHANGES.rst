@@ -15,6 +15,15 @@ Bugfixes:
 
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
+* Limit the record batches in each produce request to ``max_request_size``, as
+  documented. Previously the producer sent every ready batch for a broker in one
+  request, which could exceed the broker's ``socket.request.max.bytes``. As in
+  the Java client, only batch sizes are counted, so a request can still exceed
+  the limit by its framing (a few bytes per partition) or when compression
+  makes a batch larger, and a batch larger than the limit is still sent on its
+  own. Also as in Java, a request stops at the first batch that doesn't fit,
+  so later batches for that broker can't overtake it. Raise
+  ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
 

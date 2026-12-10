@@ -21,7 +21,11 @@ from aiokafka.errors import (
     UnknownTopicOrPartitionError,
 )
 from aiokafka.producer import AIOKafkaProducer
-from aiokafka.protocol.produce import ProduceResponse_v0, ProduceResponse_v2
+from aiokafka.protocol.produce import (
+    ProduceRequest,
+    ProduceResponse_v0,
+    ProduceResponse_v2,
+)
 
 from ._testutil import (
     KafkaIntegrationTestCase,
@@ -219,6 +223,44 @@ class TestKafkaProducerIntegration(KafkaIntegrationTestCase):
         self.assertEqual(resp.topic, self.topic)
         self.assertTrue(resp.partition in (0, 1))
         await producer.stop()
+
+    async def _partitions_per_produce_request(self, max_request_size):
+        producer = AIOKafkaProducer(
+            bootstrap_servers=self.hosts, max_request_size=max_request_size
+        )
+        await producer.start()
+        self.add_cleanup(producer.stop)
+        await producer.partitions_for(self.topic)
+
+        client = producer.client
+        with mock.patch.object(client, "send", wraps=client.send) as mocked:
+            # Both partitions are led by the one test broker, so their
+            # batches are ready together and drained for the same node
+            futures = [
+                await producer.send(self.topic, b"x" * 1000, partition=partition)
+                for partition in (0, 1)
+            ]
+            await asyncio.gather(*futures)
+
+        return [
+            sum(len(partitions) for _, partitions in request._topics)
+            for (_, request), _ in mocked.call_args_list
+            if isinstance(request, ProduceRequest)
+        ]
+
+    # Retries can add requests, so these check the limit rather than the exact
+    # requests. test_sender.py checks those with a mocked broker.
+
+    @run_until_complete
+    async def test_producer_send_without_reaching_max_request_size(self):
+        partitions = await self._partitions_per_produce_request(1048576)
+        self.assertEqual(partitions[0], 2)
+
+    @run_until_complete
+    async def test_producer_send_respects_max_request_size(self):
+        # One 1000 byte record fits, but not two
+        partitions = await self._partitions_per_produce_request(1500)
+        self.assertEqual(max(partitions), 1)
 
     @run_until_complete
     async def test_producer_send_leader_notfound(self):
