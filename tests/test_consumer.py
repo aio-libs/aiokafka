@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import json
+import sys
 import time
 from contextlib import contextmanager
 from unittest import mock
@@ -38,6 +39,18 @@ from ._testutil import (
     run_in_thread,
     run_until_complete,
 )
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, False, 1.5, "100", None, sys.maxsize])
+async def test_invalid_decompressed_batch_limit(limit):
+    with pytest.raises(ValueError, match="decompressed_batch_max_bytes"):
+        AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
+
+
+@pytest.mark.parametrize("limit", [1, sys.maxsize - 1])
+async def test_decompressed_batch_limit_boundaries(limit):
+    consumer = AIOKafkaConsumer(decompressed_batch_max_bytes=limit)
+    await consumer.stop()
 
 
 class TestConsumerIntegration(KafkaIntegrationTestCase):
@@ -458,6 +471,28 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         with self.assertRaises(TypeError):
             consumer.subscribe(topics=["some_topic"], listener=object())
 
+    @run_until_complete
+    async def test_consumer_decompressed_batch_limit(self):
+        # The compressed batch is small, but its decompressed size exceeds 100 bytes.
+        value = b"x" * 1000
+        async with AIOKafkaProducer(
+            bootstrap_servers=self.hosts, compression_type="gzip"
+        ) as producer:
+            await self.wait_topic(producer.client, self.topic)
+            await producer.send_and_wait(self.topic, value, partition=0)
+
+        consumer = await self.consumer_factory(
+            group=None, decompressed_batch_max_bytes=100
+        )
+        with self.assertRaises(CorruptRecordException):
+            await asyncio.wait_for(consumer.getone(), timeout=10)
+
+        consumer = await self.consumer_factory(
+            group=None, decompressed_batch_max_bytes=2000
+        )
+        record = await asyncio.wait_for(consumer.getone(), timeout=10)
+        self.assertEqual(record.value, value)
+
     # TODO Use `@pytest.mark.parametrize()` after moving to pytest-asyncio
     async def _test_compress_decompress(self, compression_type):
         async with AIOKafkaProducer(
@@ -692,6 +727,25 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         self.assertNotEqual(rmsg1.timestamp, None)
         self.assertTrue(rmsg1.timestamp >= s_time_ms)
         self.assertEqual(rmsg1.timestamp_type, 0)
+
+    @run_until_complete
+    async def test_default_max_poll_records(self):
+        async with AIOKafkaProducer(bootstrap_servers=self.hosts) as producer:
+            await self.wait_topic(producer.client, self.topic)
+            batch = producer.create_batch()
+            for i in range(501):
+                batch.append(key=None, value=str(i).encode(), timestamp=None)
+            await (await producer.send_batch(batch, topic=self.topic, partition=0))
+
+        consumer = await self.consumer_factory(group=None)
+        records = await consumer.getmany(timeout_ms=10000)
+        self.assertEqual(sum(map(len, records.values())), 500)
+        records = await consumer.getmany(timeout_ms=10000)
+        self.assertEqual(sum(map(len, records.values())), 1)
+
+        consumer = await self.consumer_factory(group=None, max_poll_records=None)
+        records = await consumer.getmany(timeout_ms=10000)
+        self.assertEqual(sum(map(len, records.values())), 501)
 
     @run_until_complete
     async def test_max_poll_records(self):
