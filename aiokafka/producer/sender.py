@@ -196,6 +196,11 @@ class Sender:
             # done tasks should never produce errors, if they are it's a bug
             for task in tasks:
                 await task
+            # Re-raise so the task ends up cancelled instead of returning a
+            # result. ``_fail_all`` tells an intentional shutdown from an
+            # outside cancellation by the task state, and swallowing the
+            # cancellation here would hide both.
+            raise
         except (
             ProducerFenced,
             OutOfOrderSequenceNumber,

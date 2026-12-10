@@ -898,6 +898,41 @@ class TestSenderCancellation(unittest.TestCase):
         await client.close()
 
     @run_until_complete
+    async def test_running_sender_cancelled_from_outside_fails_pending_batches(self):
+        client, ma, sender = await self._setup_sender()
+        tp = TopicPartition("test-topic", 0)
+
+        # Wait until the routine has gone through its loop body once, so the
+        # cancellation is delivered to a sender that is already parked on its
+        # wait instead of one that never got a turn. Both end up in the same
+        # ``except CancelledError`` branch, but only the running one leaves the
+        # task without a cancelled state unless the branch re-raises.
+        running = asyncio.Event()
+        force_metadata_update = client.force_metadata_update
+
+        def signal_and_update():
+            running.set()
+            return force_metadata_update()
+
+        client.force_metadata_update = signal_and_update
+
+        fut = await ma.add_message(tp, b"key", b"value", timeout=2)
+        await running.wait()
+        self.assertFalse(sender.sender_task.done())
+
+        sender.sender_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sender.sender_task
+
+        with self.assertRaises(ProducerClosed):
+            await asyncio.wait_for(fut, 5)
+        with self.assertRaises(ProducerClosed):
+            await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        await sender.close()
+        await client.close()
+
+    @run_until_complete
     async def test_sender_close_keeps_pending_batches(self):
         client, ma, sender = await self._setup_sender()
         tp = TopicPartition("test-topic", 0)
