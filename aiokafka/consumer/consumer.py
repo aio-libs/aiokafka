@@ -14,7 +14,6 @@ from aiokafka.errors import (
     ConsumerStoppedError,
     IllegalOperation,
     IllegalStateError,
-    RecordTooLargeError,
 )
 from aiokafka.structs import ConsumerRecord, TopicPartition
 from aiokafka.util import commit_structure_validate
@@ -1259,17 +1258,13 @@ class AIOKafkaConsumer:
         """Asyncio iterator interface for consumer
 
         Note:
-            TopicAuthorizationFailedError and OffsetOutOfRangeError
-            exceptions can be raised in iterator.
-            All other KafkaError exceptions will be logged and not raised
+            Fetch errors propagate as in :meth:`getone`. In particular,
+            RecordTooLargeError does not advance the partition position.
         """
-        while True:
-            try:
-                return await self.getone()
-            except ConsumerStoppedError:
-                raise StopAsyncIteration from None
-            except RecordTooLargeError:
-                log.exception("error in consumer iterator: %s")
+        try:
+            return await self.getone()
+        except ConsumerStoppedError:
+            raise StopAsyncIteration from None
 
     async def __aenter__(self):
         await self.start()
