@@ -13,6 +13,10 @@ New features:
 
 Bugfixes:
 
+* Keep the consumer position unchanged when a fetch contains no complete
+  batch. Like ``getone()`` and ``getmany()``, ``async for`` now raises
+  ``RecordTooLargeError`` instead of logging it and skipping an offset
+  (issue #1173).
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
 * Limit the record batches in each produce request to ``max_request_size``, as

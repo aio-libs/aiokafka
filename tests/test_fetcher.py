@@ -6,6 +6,7 @@ from unittest import mock
 import pytest
 
 from aiokafka.client import AIOKafkaClient
+from aiokafka.consumer import AIOKafkaConsumer
 from aiokafka.consumer.fetcher import (
     READ_COMMITTED,
     READ_UNCOMMITTED,
@@ -21,6 +22,7 @@ from aiokafka.errors import (
     KafkaTimeoutError,
     NotLeaderForPartitionError,
     OffsetOutOfRangeError,
+    RecordTooLargeError,
     TopicAuthorizationFailedError,
     UnknownError,
     UnknownTopicOrPartitionError,
@@ -63,6 +65,51 @@ def test_fetch_result_and_error(loop):
     error = FetchError(error=OffsetOutOfRangeError({}), backoff=0)
 
     assert repr(error) == "<FetchError error=OffsetOutOfRangeError({})>"
+
+
+@pytest.mark.parametrize("method", ["getone", "getmany", "__anext__"])
+async def test_incomplete_batch_preserves_offset_for_retry(method):
+    tp = TopicPartition("test", 0)
+    consumer = AIOKafkaConsumer(bootstrap_servers=[])
+    consumer.assign([tp])
+    assignment = consumer._subscription.subscription.assignment
+    consumer._coordinator = mock.Mock(close=mock.AsyncMock())
+    # Drive fetches explicitly, without a background request racing the retry.
+    with mock.patch.object(Fetcher, "_fetch_requests_routine"):
+        consumer._fetcher = Fetcher(consumer._client, consumer._subscription)
+
+    builder = DefaultRecordBatchBuilder(
+        magic=2,
+        compression_type=0,
+        batch_size=1024,
+        is_transactional=False,
+        producer_id=-1,
+        producer_epoch=-1,
+        base_sequence=0,
+    )
+    builder.append(offset=4, value=b"message", key=None, timestamp=None, headers=[])
+    batch = bytes(builder.build())
+    request = FetchRequest(-1, 100, 100, [(tp.topic, [(tp.partition, 4, 1024)])])
+    consumer._client.send = mock.AsyncMock(
+        side_effect=[
+            FetchResponse([(tp.topic, [(tp.partition, 0, 5, data)])])
+            for data in (batch[:-1], batch)
+        ]
+    )
+    try:
+        consumer.seek(tp, 4)
+        assert await consumer._fetcher._proc_fetch_request(assignment, 0, request)
+        with pytest.raises(RecordTooLargeError):
+            await asyncio.wait_for(getattr(consumer, method)(), timeout=1)
+        assert await consumer.position(tp) == 4
+        assert assignment.all_consumed_offsets()[tp].offset == 4
+
+        assert await consumer._fetcher._proc_fetch_request(assignment, 0, request)
+        record = await consumer.getone()
+        assert (record.offset, record.value) == (4, b"message")
+        assert assignment.all_consumed_offsets()[tp].offset == 5
+    finally:
+        await consumer.stop()
 
 
 @pytest.mark.usefixtures("setup_test_class_serverless")

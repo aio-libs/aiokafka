@@ -849,21 +849,14 @@ class Fetcher:
                         # We added at least 1 successful record
                         needs_wakeup = True
                     elif records.size_in_bytes() > 0:
-                        # we did not read a single message from a non-empty
-                        # buffer because that message's size is larger than
-                        # fetch size, in this case record this exception
+                        # No complete batch was delivered. Keep the position
+                        # unchanged for both retries and offset commits.
                         err = RecordTooLargeError(
-                            "There are some messages at [Partition=Offset]: "
-                            "%s=%s whose size is larger than the fetch size %s"
-                            " and hence cannot be ever returned. "
-                            "Increase the fetch size, or decrease the maximum "
-                            "message size the broker will allow.",
-                            tp,
-                            fetch_offset,
-                            self._max_partition_fetch_bytes,
+                            f"No complete batch for {tp} at offset {fetch_offset}. "
+                            "Consider increasing max_partition_fetch_bytes "
+                            f"(currently {self._max_partition_fetch_bytes})."
                         )
                         self._set_error(tp, err)
-                        tp_state.consumed_to(tp_state.position + 1)
                         needs_wakeup = True
 
                 else:
