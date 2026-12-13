@@ -26,6 +26,10 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Fail ``OAUTHBEARER`` authentication with ``SaslAuthenticationFailed`` when
+  the broker rejects the token. Previously the connection was treated as
+  authenticated, and later requests failed with misleading metadata errors
+  (issue #1225).
 
 Breaking changes:
 
