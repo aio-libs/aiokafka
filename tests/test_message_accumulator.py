@@ -365,3 +365,150 @@ class TestMessageAccumulator(unittest.TestCase):
         self.assertEqual(batch.retry_count, 3)
         self.assertFalse(ma._pending_batches)
         self.assertFalse(ma._batches)
+
+    def _cluster(self, leaders):
+        cluster = ClusterMetadata(metadata_max_age_ms=10000)
+        cluster.leader_for_partition = mock.MagicMock(side_effect=leaders.get)
+        return cluster
+
+    async def _batch_size(self, value):
+        tp = TopicPartition("test-topic", 0)
+        ma = MessageAccumulator(self._cluster({tp: 0}), 1000, 0, 30)
+        await ma.add_message(tp, None, value, timeout=2)
+        return ma._batches[tp][0]._builder.size()
+
+    async def _accumulator(self, leaders, value, max_request_size):
+        ma = MessageAccumulator(
+            self._cluster(leaders), 1000, 0, 30, max_request_size=max_request_size
+        )
+        for tp in leaders:
+            await ma.add_message(tp, None, value, timeout=2)
+        return ma
+
+    @run_until_complete
+    async def test_drain_by_nodes_respects_max_request_size(self):
+        tps = [TopicPartition("test-topic", i) for i in range(3)]
+        value = b"x" * 100
+        # Room for exactly two batches, so a request may reach the limit
+        limit = 2 * await self._batch_size(value)
+        ma = await self._accumulator(dict.fromkeys(tps, 0), value, limit)
+
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[:2])
+
+        # The batch that didn't fit stays queued for the next request
+        self.assertEqual(len(ma._batches[tps[2]]), 1)
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[2:])
+        self.assertFalse(ma._batches)
+
+    @run_until_complete
+    async def test_drain_by_nodes_max_request_size_keeps_batch_order(self):
+        tps = [TopicPartition("test-topic", i) for i in range(4)]
+        small = b"x" * 100
+        limit = 2 * await self._batch_size(small)
+        # tps[3] is on another node
+        leaders = dict.fromkeys(tps[:3], 0) | {tps[3]: 1}
+        ma = MessageAccumulator(
+            self._cluster(leaders), 1000, 0, 30, max_request_size=limit
+        )
+        await ma.add_message(tps[0], None, small, timeout=2)
+        await ma.add_message(tps[1], None, b"x" * 200, timeout=2)
+        await ma.add_message(tps[2], None, small, timeout=2)
+        await ma.add_message(tps[3], None, small, timeout=2)
+
+        # tps[1] doesn't fit next to tps[0]. tps[2] would, but mustn't
+        # overtake it. Node 1's request is not affected
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[:1])
+        self.assertEqual(list(batches[1]), tps[3:])
+
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[1:2])
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[2:3])
+        self.assertFalse(ma._batches)
+
+    @run_until_complete
+    async def test_drain_by_nodes_without_max_request_size(self):
+        tps = [TopicPartition("test-topic", i) for i in range(3)]
+        ma = await self._accumulator(dict.fromkeys(tps, 0), b"x" * 100, None)
+
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps)
+
+    @run_until_complete
+    async def test_drain_by_nodes_sends_oversized_batch_alone(self):
+        tps = [TopicPartition("test-topic", i) for i in range(2)]
+        value = b"x" * 100
+        limit = await self._batch_size(value) - 1
+        ma = await self._accumulator(dict.fromkeys(tps, 0), value, limit)
+
+        # Each batch is larger than the limit, so each request carries one
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[:1])
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[1:])
+        self.assertFalse(ma._batches)
+
+    @run_until_complete
+    async def test_drain_by_nodes_max_request_size_is_per_node(self):
+        tps = [TopicPartition("test-topic", i) for i in range(4)]
+        value = b"x" * 100
+        limit = 2 * await self._batch_size(value)
+        # Partitions alternate between nodes 0 and 1
+        leaders = {tp: tp.partition % 2 for tp in tps}
+        ma = await self._accumulator(leaders, value, limit)
+
+        # Each node's request has its own limit, so all four batches fit
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), [tps[0], tps[2]])
+        self.assertEqual(list(batches[1]), [tps[1], tps[3]])
+        self.assertFalse(ma._batches)
+
+    @run_until_complete
+    async def test_drain_by_nodes_max_request_size_rotates_partitions(self):
+        tps = [TopicPartition("test-topic", i) for i in range(3)]
+        value = b"x" * 100
+        limit = 2 * await self._batch_size(value)
+        ma = await self._accumulator(dict.fromkeys(tps, 0), value, limit)
+
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), tps[:2])
+
+        # New data for the drained partitions must not starve tps[2]
+        for tp in tps[:2]:
+            await ma.add_message(tp, None, value, timeout=2)
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), [tps[2], tps[0]])
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), [tps[1]])
+
+    @run_until_complete
+    async def test_drain_by_nodes_max_request_size_retry_does_not_starve(self):
+        tp0 = TopicPartition("test-topic", 0)
+        tp1 = TopicPartition("test-topic", 1)
+        value = b"x" * 100
+        limit = await self._batch_size(value)
+        ma = MessageAccumulator(
+            self._cluster({tp0: 0, tp1: 0}), 1000, 0, 30, max_request_size=limit
+        )
+        await ma.add_message(tp0, None, value, timeout=2)
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        retried = batches[0][tp0]
+
+        # While that batch is in flight, tp0 gets a newer batch and tp1 its
+        # first. Then the batch fails and is queued again ahead of the newer one
+        await ma.add_message(tp0, None, value, timeout=2)
+        await ma.add_message(tp1, None, value, timeout=2)
+        ma.reenqueue(retried)
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), [tp0])
+        self.assertIs(batches[0][tp0], retried)
+
+        # It fails again, but tp1 has waited and goes first
+        ma.reenqueue(retried)
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertEqual(list(batches[0]), [tp1])
+        batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+        self.assertIs(batches[0][tp0], retried)
