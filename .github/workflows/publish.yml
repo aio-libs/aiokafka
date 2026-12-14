@@ -44,6 +44,8 @@ jobs:
             arch: x86_64
           - os: ubuntu-24.04-arm
             arch: aarch64
+          - os: ubuntu-24.04-riscv
+            arch: riscv64
           - os: macos-26-intel
             arch: x86_64
           - os: macos-latest
@@ -347,11 +349,56 @@ jobs:
         run: |
           make ci-test-unit ISOLATED=1
 
+  test-wheels-riscv64-linux:
+    needs: [package-source, package-wheel]
+    runs-on: ubuntu-24.04-riscv
+
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - python: "3.11"
+            aiokafka_whl: dist/aiokafka-*-cp311-cp311-manylinux*_riscv64.whl
+          - python: "3.12"
+            aiokafka_whl: dist/aiokafka-*-cp312-cp312-manylinux*_riscv64.whl
+          - python: "3.13"
+            aiokafka_whl: dist/aiokafka-*-cp313-cp313-manylinux*_riscv64.whl
+          - python: "3.14"
+            aiokafka_whl: dist/aiokafka-*-cp314-cp314-manylinux*_riscv64.whl
+          - python: "3.15"
+            aiokafka_whl: dist/aiokafka-*-cp315-cp315-manylinux*_riscv64.whl
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Download distributions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dist-ubuntu-24.04-riscv-riscv64
+          path: dist/
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install python dependencies
+        run: |
+          # Use the reduced test requirements (without lint/release/gssapi extras)
+          # so unit-test dependencies install from binary wheels on riscv64.
+          pip install -r requirements-win-test.txt
+          pip install ${{ matrix.aiokafka_whl }}
+
+      - name: Run Unit Tests
+        run: |
+          make ci-test-unit ISOLATED=1
+
   deploy:
     if: ${{ github.event_name == 'release' }}
     needs:
       - test-wheels-linux
       - test-wheels-aarch64-linux
+      - test-wheels-riscv64-linux
       - test-wheels-mac
       - test-wheels-arm64-mac
       - test-wheels-windows
