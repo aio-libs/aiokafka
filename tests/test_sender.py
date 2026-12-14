@@ -1,5 +1,9 @@
 import asyncio
+import contextlib
+import unittest
 from unittest import mock
+
+import pytest
 
 from aiokafka.client import AIOKafkaClient, ConnectionGroup, CoordinationType
 from aiokafka.errors import (
@@ -17,6 +21,7 @@ from aiokafka.errors import (
     NotCoordinatorError,
     NotEnoughReplicasError,
     OperationNotAttempted,
+    ProducerClosed,
     ProducerFenced,
     RequestTimedOutError,
     TopicAuthorizationFailedError,
@@ -945,3 +950,92 @@ class TestSender(KafkaIntegrationTestCase):
         await asyncio.wait_for(futures[0], timeout=5)
         await asyncio.wait_for(asyncio.gather(*futures), timeout=5)
         self.assertEqual(requests, [[0], [0], [1], [0], [0]])
+
+
+@pytest.mark.usefixtures("setup_test_class_serverless")
+class TestSenderCancellation(unittest.TestCase):
+    async def _setup_sender(self):
+        client = AIOKafkaClient(bootstrap_servers=[])
+        ma = MessageAccumulator(client.cluster, 1000, 0, 30)
+        sender = Sender(
+            client,
+            acks=1,
+            txn_manager=None,
+            message_accumulator=ma,
+            retry_backoff_ms=100,
+            request_timeout_ms=40000,
+        )
+        await sender.start()
+        return client, ma, sender
+
+    @run_until_complete
+    async def test_sender_cancelled_from_outside_fails_pending_batches(self):
+        client, ma, sender = await self._setup_sender()
+        tp = TopicPartition("test-topic", 0)
+        fut = await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        # Emulate an outside actor cancelling every task of the running loop,
+        # which includes the background sender task.
+        sender.sender_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sender.sender_task
+
+        # The batch will never be delivered, so the caller has to be told
+        # instead of waiting forever. The timeout keeps a regression a failure
+        # rather than a hanging test.
+        with self.assertRaises(ProducerClosed):
+            await asyncio.wait_for(fut, 5)
+        with self.assertRaises(ProducerClosed):
+            await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        await sender.close()
+        await client.close()
+
+    @run_until_complete
+    async def test_running_sender_cancelled_from_outside_fails_pending_batches(self):
+        client, ma, sender = await self._setup_sender()
+        tp = TopicPartition("test-topic", 0)
+
+        # Wait until the routine has gone through its loop body once, so the
+        # cancellation is delivered to a sender that is already parked on its
+        # wait instead of one that never got a turn. Both end up in the same
+        # ``except CancelledError`` branch, but only the running one leaves the
+        # task without a cancelled state unless the branch re-raises.
+        running = asyncio.Event()
+        force_metadata_update = client.force_metadata_update
+
+        def signal_and_update():
+            running.set()
+            return force_metadata_update()
+
+        client.force_metadata_update = signal_and_update
+
+        fut = await ma.add_message(tp, b"key", b"value", timeout=2)
+        await running.wait()
+        self.assertFalse(sender.sender_task.done())
+
+        sender.sender_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sender.sender_task
+
+        with self.assertRaises(ProducerClosed):
+            await asyncio.wait_for(fut, 5)
+        with self.assertRaises(ProducerClosed):
+            await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        await sender.close()
+        await client.close()
+
+    @run_until_complete
+    async def test_sender_close_keeps_pending_batches(self):
+        client, ma, sender = await self._setup_sender()
+        tp = TopicPartition("test-topic", 0)
+        fut = await ma.add_message(tp, b"key", b"value", timeout=2)
+
+        # `close()` is the producer shutting the sender down on purpose, after
+        # the accumulator was already flushed. Pending batches stay untouched.
+        await sender.close()
+
+        self.assertFalse(fut.done())
+
+        await client.close()

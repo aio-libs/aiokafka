@@ -26,6 +26,9 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Fail pending batches and reject new messages when the background sender task
+  is cancelled from outside the producer, instead of leaving ``send_and_wait()``
+  waiting forever (issue #1039).
 
 Breaking changes:
 
