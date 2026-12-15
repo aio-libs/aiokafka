@@ -432,8 +432,7 @@ class AIOKafkaProducer:
             )
             return partition
 
-        all_partitions = list(self._metadata.partitions_for_topic(topic))
-        available = list(self._metadata.available_partitions_for_topic(topic))
+        all_partitions, available = self._metadata.partitioner_partitions(topic)
         return self._partitioner(serialized_key, all_partitions, available)
 
     async def send(  # noqa: PLR0917

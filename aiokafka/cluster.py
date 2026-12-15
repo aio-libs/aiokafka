@@ -126,6 +126,15 @@ class ClusterMetadata:
             if metadata.leader != -1
         }
 
+    def partitioner_partitions(self, topic: str) -> tuple[list[int], list[int]]:
+        """Return fresh ordered partition lists for the producer's partitioner."""
+        partitions = self._partitions[topic]
+        return list(partitions), [
+            partition
+            for partition, metadata in partitions.items()
+            if metadata.leader != -1
+        ]
+
     def leader_for_partition(self, partition):
         """Return node_id of leader, -1 unavailable, None if unknown."""
         if partition.topic not in self._partitions:
@@ -235,7 +244,10 @@ class ClusterMetadata:
             if error_type is Errors.NoError:
                 _new_partitions[topic] = {}
                 # Starting with v5, MetadataResponse contains more than 5 fields
-                for p_error, partition, leader, replicas, isr, *_ in partitions:
+                # The default producer partitioner hashes into this order.
+                for p_error, partition, leader, replicas, isr, *_ in sorted(
+                    partitions, key=lambda item: item[1]
+                ):
                     _new_partitions[topic][partition] = PartitionMetadata(
                         topic=topic,
                         partition=partition,
@@ -316,14 +328,21 @@ class ClusterMetadata:
         new_metadata.internal_topics = copy.deepcopy(self.internal_topics)
         new_metadata.unauthorized_topics = copy.deepcopy(self.unauthorized_topics)
 
+        changed_topics = set()
         for partition in partitions_to_add:
             new_metadata._partitions[partition.topic][partition.partition] = partition
+            changed_topics.add(partition.topic)
 
             if partition.leader is not None and partition.leader != -1:
                 new_metadata._broker_partitions[partition.leader].add(
                     TopicPartition(partition.topic, partition.partition)
                 )
 
+        # Adding a partition to the copy can disrupt the order from the broker update.
+        for topic in changed_topics:
+            new_metadata._partitions[topic] = dict(
+                sorted(new_metadata._partitions[topic].items())
+            )
         return new_metadata
 
     def __str__(self):
