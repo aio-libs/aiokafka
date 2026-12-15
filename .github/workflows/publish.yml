@@ -384,8 +384,10 @@ jobs:
 
       - name: Install python dependencies
         run: |
-          # Use the reduced test requirements (without lint/release/gssapi extras)
-          # so unit-test dependencies install from binary wheels on riscv64.
+          # Upgrade pip so Python 3.11 recognizes manylinux_*_riscv64 wheels.
+          # Use requirements-win-test.txt (omitting gssapi/docs/release extras)
+          # so test dependencies install from binary wheels on riscv64.
+          pip install --upgrade pip
           pip install -r requirements-win-test.txt
           pip install ${{ matrix.aiokafka_whl }}
 
