@@ -342,6 +342,7 @@ class AIOKafkaProducer:
             request_timeout_ms=request_timeout_ms,
         )
 
+        self._stop_task: asyncio.Task[None] | None = None
         self._closed = False
 
     # Warn if producer was not closed properly
@@ -376,11 +377,18 @@ class AIOKafkaProducer:
         await self._message_accumulator.flush()
 
     async def stop(self):
-        """Flush all pending data and close all connections to kafka cluster"""
+        """Flush pending data and close all connections to the Kafka cluster.
+
+        Cancelling a caller leaves shutdown running. Call stop() again to
+        wait for it to finish.
+        """
         if self._closed:
             return
-        self._closed = True
+        if self._stop_task is None or self._stop_task.done():
+            self._stop_task = asyncio.create_task(self._stop())
+        await asyncio.shield(self._stop_task)
 
+    async def _stop(self):
         # If the sender task is down there is no way for accumulator to flush
         if self._sender is not None and self._sender.sender_task is not None:
             await asyncio.wait(
@@ -394,6 +402,7 @@ class AIOKafkaProducer:
             await self._sender.close()
 
         await self.client.close()
+        self._closed = True
         log.debug("The Kafka producer has closed.")
 
     async def partitions_for(self, topic):
