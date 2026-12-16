@@ -26,6 +26,10 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Stop ``TransactionManager.fatal_error()`` from raising ``AttributeError``
+  when no transaction has begun. A producer with ``enable_idempotence=True``
+  and no ``transactional_id`` never gets a transaction waiter, so a failing
+  sender task logged a spurious error from inside its own error handler.
 
 Breaking changes:
 
