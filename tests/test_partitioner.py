@@ -1,6 +1,36 @@
+from types import SimpleNamespace
+
 import pytest
 
+from aiokafka.cluster import ClusterMetadata
 from aiokafka.partitioner import DefaultPartitioner, murmur2
+from aiokafka.producer import AIOKafkaProducer
+from aiokafka.protocol.metadata import MetadataResponse_v0
+from aiokafka.structs import PartitionMetadata
+
+
+def test_producer_partitions_in_partition_id_order():
+    cluster = ClusterMetadata()
+    cluster.update_metadata(
+        MetadataResponse_v0(
+            [(0, "localhost", 9092)],
+            [(0, "topic", [(0, 8, 0, [0], [0]), (0, 1, -1, [], [])])],
+        )
+    )
+    key = b"example"
+    expected = [1, 8][(murmur2(key) & 0x7FFFFFFF) % 2]
+    for metadata in (cluster, cluster.with_partitions([])):
+        producer = SimpleNamespace(
+            _metadata=metadata, _partitioner=DefaultPartitioner()
+        )
+        assert (
+            AIOKafkaProducer._partition(producer, "topic", None, key, None, key, None)
+            == expected
+        )
+
+    updated = cluster.with_partitions([PartitionMetadata("topic", 0, 0, [0], [0], 0)])
+    assert updated.partitioner_partitions("topic") == ([0, 1, 8], [0, 8])
+    assert cluster.partitioner_partitions("topic") == ([1, 8], [8])
 
 
 def test_default_partitioner():
