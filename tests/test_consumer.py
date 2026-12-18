@@ -2271,7 +2271,7 @@ async def test_stop_closes_client_when_cancelled_during_fetcher_close():
 
     consumer._fetcher = mock.Mock(close=slow_close)
     consumer._client.close = mock.AsyncMock()
-    stopping = create_task(consumer.stop())
+    stopping = asyncio.create_task(consumer.stop())
     await close_started.wait()
     stopping.cancel()
     with pytest.raises(asyncio.CancelledError):

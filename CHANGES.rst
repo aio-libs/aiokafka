@@ -15,6 +15,8 @@ Bugfixes:
 
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
+* Complete fetcher and client cleanup when consumer shutdown is cancelled
+  (pr #1211 by @lesnik512).
 * Limit the record batches in each produce request to ``max_request_size``, as
   documented. Previously the producer sent every ready batch for a broker in one
   request, which could exceed the broker's ``socket.request.max.bytes``. As in
@@ -59,8 +61,6 @@ Bugfixes:
 * Map Kafka error code 82 to a new ``FencedInstanceIdError`` and handle it in
   the consumer group coordinator, instead of raising it as an untyped
   ``KafkaError`` (issue #1186, pr #1188 by @vmirz)
-* Fix ``AIOKafkaConsumer.stop()`` raising ``CancelledError`` when called while
-  the brokers are unreachable (issue #1210, pr #1211 by @lesnik512)
 
 Breaking changes:
 

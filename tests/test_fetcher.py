@@ -338,7 +338,7 @@ class TestFetcher(unittest.TestCase):
         fetcher._fetch_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await fetcher._fetch_task
-        fetcher._fetch_task = create_task(asyncio.sleep(1000000))
+        fetcher._fetch_task = asyncio.create_task(asyncio.sleep(1000000))
         return client, fetcher
 
     async def _start_fetches_in_retry_backoff(self):
@@ -348,7 +348,7 @@ class TestFetcher(unittest.TestCase):
         client.send = mock.AsyncMock(side_effect=KafkaConnectionError())
         req = FetchRequest(-1, 100, 100, [("test", [(0, 4, 100000)])])
         tasks = {
-            create_task(fetcher._proc_fetch_request(mock.Mock(), node_id, req))
+            asyncio.create_task(fetcher._proc_fetch_request(mock.Mock(), node_id, req))
             for node_id in range(3)
         }
         fetcher._pending_tasks.update(tasks)
@@ -379,7 +379,7 @@ class TestFetcher(unittest.TestCase):
                 closed = True
                 raise
 
-        runner = create_task(close_on_cancel())
+        runner = asyncio.create_task(close_on_cancel())
         await asyncio.sleep(0)
         runner.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -401,8 +401,8 @@ class TestFetcher(unittest.TestCase):
                 cancel_seen.set()
                 await asyncio.Event().wait()
 
-        fetcher._pending_tasks.add(create_task(slow_to_cancel()))
-        closing = create_task(fetcher.close())
+        fetcher._pending_tasks.add(asyncio.create_task(slow_to_cancel()))
+        closing = asyncio.create_task(fetcher.close())
         await cancel_seen.wait()
         closing.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -422,8 +422,8 @@ class TestFetcher(unittest.TestCase):
                 await asyncio.Event().wait()
 
         fetcher._fetch_task.cancel()
-        fetcher._fetch_task = create_task(slow_to_cancel())
-        closing = create_task(fetcher.close())
+        fetcher._fetch_task = asyncio.create_task(slow_to_cancel())
+        closing = asyncio.create_task(fetcher.close())
         await cancel_seen.wait()
         closing.cancel()
         with self.assertRaises(asyncio.CancelledError):
