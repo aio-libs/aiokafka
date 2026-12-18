@@ -1,5 +1,6 @@
 import asyncio
 import collections
+import contextlib
 import logging
 import random
 import time
@@ -440,15 +441,25 @@ class Fetcher:
 
     async def close(self):
         self._closed = True
+        current_task = asyncio.current_task()
+        cancelling = current_task.cancelling()
 
-        await cancel_and_wait(self._fetch_task)
+        self._fetch_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._fetch_task
 
         # Fail all pending fetchone/fetchall calls
         for waiter in self._fetch_waiters:
             self._notify(waiter)
 
         for x in self._pending_tasks:
-            await cancel_and_wait(x)
+            x.cancel()
+        for x in self._pending_tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await x
+
+        if current_task.cancelling() > cancelling:
+            raise asyncio.CancelledError
 
     def _notify(self, future):
         if future is not None and not future.done():
