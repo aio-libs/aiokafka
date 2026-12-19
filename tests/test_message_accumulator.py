@@ -513,6 +513,7 @@ class TestMessageAccumulator(unittest.TestCase):
         batches, _ = ma.drain_by_nodes(ignore_nodes=[])
         self.assertIs(batches[0][tp0], retried)
 
+    @run_until_complete
     async def test_fail_all_after_reenqueue_no_callback_error(self):
         loop = asyncio.get_running_loop()
         errors = []
@@ -534,6 +535,7 @@ class TestMessageAccumulator(unittest.TestCase):
 
             self.assertIsInstance(fut.exception(), RuntimeError)
             self.assertEqual(str(fut.exception()), "sender failed")
+            batch._drain_waiter.exception()
             self.assertEqual(errors, [])
         finally:
             loop.set_exception_handler(old_handler)
