@@ -512,3 +512,28 @@ class TestMessageAccumulator(unittest.TestCase):
         self.assertEqual(list(batches[0]), [tp1])
         batches, _ = ma.drain_by_nodes(ignore_nodes=[])
         self.assertIs(batches[0][tp0], retried)
+
+    async def test_fail_all_after_reenqueue_no_callback_error(self):
+        loop = asyncio.get_running_loop()
+        errors = []
+        old_handler = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        try:
+            tp = TopicPartition("test-topic", 0)
+            ma = MessageAccumulator(self._cluster({tp: 0}), 1000, 0, 30)
+            fut = await ma.add_message(tp, b"k", b"v", timeout=2)
+            batches, _ = ma.drain_by_nodes(ignore_nodes=[])
+            batch = batches[0][tp]
+
+            # Move batch back to _batches (and out of _pending_batches) while
+            # the done callback registered on the first drain is still attached.
+            ma.reenqueue(batch)
+            exc = RuntimeError("sender failed")
+            ma.fail_all(exc)
+            await asyncio.sleep(0)
+
+            self.assertIsInstance(fut.exception(), RuntimeError)
+            self.assertEqual(str(fut.exception()), "sender failed")
+            self.assertEqual(errors, [])
+        finally:
+            loop.set_exception_handler(old_handler)
