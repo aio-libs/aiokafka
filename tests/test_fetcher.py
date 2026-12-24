@@ -612,3 +612,332 @@ class TestFetcher(unittest.TestCase):
         # Since isolation_level is READ_COMMITTED, no consumer records are
         # expected to be returned here.
         self.assertEqual(len(list(partition_recs)), 0)
+
+    async def _make_backoff_test_fetcher(
+        self, retry_backoff_ms=100, fetcher_timeout=0.5, pause_routine=True
+    ):
+        client = AIOKafkaClient(bootstrap_servers=[])
+        client.force_metadata_update = mock.MagicMock()
+
+        def force_metadata_update():
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(False)
+            return fut
+
+        client.force_metadata_update.side_effect = force_metadata_update
+        client.cluster.leader_for_partition = mock.MagicMock(return_value=0)
+        subscriptions = SubscriptionState()
+        fetcher = Fetcher(
+            client,
+            subscriptions,
+            retry_backoff_ms=retry_backoff_ms,
+            fetcher_timeout=fetcher_timeout,
+        )
+        self.add_cleanup(fetcher.close)
+        if pause_routine:
+            fetcher._fetch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await fetcher._fetch_task
+            fetcher._fetch_task = asyncio.create_task(asyncio.sleep(1000000))
+        return client, subscriptions, fetcher
+
+    @run_until_complete
+    async def test_proc_fetch_request_notleader_and_unknown_partition_backoff(self):
+        for error_cls in (NotLeaderForPartitionError, UnknownTopicOrPartitionError):
+            with self.subTest(error=error_cls.__name__):
+                client, subscriptions, fetcher = await self._make_backoff_test_fetcher(
+                    retry_backoff_ms=200, fetcher_timeout=1.0
+                )
+
+                tp0 = TopicPartition("test", 0)
+                tp1 = TopicPartition("test", 1)
+                req = FetchRequest(
+                    -1,
+                    100,
+                    100,
+                    [("test", [(0, 4, 100000), (1, 4, 100000)])],
+                )
+
+                builder = DefaultRecordBatchBuilder(
+                    magic=2,
+                    compression_type=0,
+                    batch_size=99999999,
+                    is_transactional=0,
+                    producer_id=-1,
+                    producer_epoch=-1,
+                    base_sequence=0,
+                )
+                builder.append(
+                    offset=4, value=b"ok", key=None, timestamp=None, headers=[]
+                )
+                raw_batch = bytes(builder.build())
+                response = FetchResponse(
+                    [
+                        (
+                            "test",
+                            [
+                                (0, error_cls.errno, 9, b""),
+                                (1, 0, 9, raw_batch),
+                            ],
+                        )
+                    ]
+                )
+
+                async def send(node, request, resp=response):
+                    return resp
+
+                client.send = mock.MagicMock(side_effect=send)
+                subscriptions.assign_from_user({tp0, tp1})
+                assignment = subscriptions.subscription.assignment
+                subscriptions.seek(tp0, 4)
+                subscriptions.seek(tp1, 4)
+
+                needs_wakeup = await fetcher._proc_fetch_request(assignment, 0, req)
+                self.assertTrue(needs_wakeup)
+                self.assertEqual(client.force_metadata_update.call_count, 1)
+
+                # Clear tp1 buffered records so both partitions would be fetchable
+                # without per-partition backoff.
+                fetcher._records.clear()
+                fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(
+                    assignment
+                )
+                self.assertEqual(len(fetch_requests), 1)
+                _node_id, next_req = fetch_requests[0]
+                requested_partitions = [
+                    (topic, p_info[0])
+                    for topic, parts in next_req.topics
+                    for p_info in parts
+                ]
+                self.assertEqual(requested_partitions, [("test", 1)])
+                self.assertGreater(timeout, 0)
+                self.assertLessEqual(timeout, 0.2)
+
+                # After the backoff expires, tp0 is fetched again.
+                deadline = asyncio.get_running_loop().time() + 1.0
+                while True:
+                    fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(
+                        assignment
+                    )
+                    requested_partitions = sorted(
+                        (topic, p_info[0])
+                        for _node_id, r in fetch_requests
+                        for topic, parts in r.topics
+                        for p_info in parts
+                    )
+                    if requested_partitions == [("test", 0), ("test", 1)]:
+                        break
+                    if asyncio.get_running_loop().time() > deadline:
+                        self.fail("Expected tp0 backoff to expire")
+                    await asyncio.sleep(0.02)
+
+                self.assertEqual(timeout, 1.0)
+
+    @run_until_complete
+    async def test_get_actions_per_node_all_partitions_backed_off(self):
+        client, subscriptions, fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=200, fetcher_timeout=1.0
+        )
+
+        tp0 = TopicPartition("test", 0)
+        req = FetchRequest(-1, 100, 100, [("test", [(0, 0, 100000)])])
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+        subscriptions.assign_from_user({tp0})
+        assignment = subscriptions.subscription.assignment
+        subscriptions.seek(tp0, 0)
+
+        await fetcher._proc_fetch_request(assignment, 0, req)
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 0.2)
+
+    @run_until_complete
+    async def test_get_actions_per_node_zero_retry_backoff(self):
+        client, subscriptions, fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=0, fetcher_timeout=1.0
+        )
+
+        tp0 = TopicPartition("test", 0)
+        req = FetchRequest(-1, 100, 100, [("test", [(0, 0, 100000)])])
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+        subscriptions.assign_from_user({tp0})
+        assignment = subscriptions.subscription.assignment
+        subscriptions.seek(tp0, 0)
+
+        await fetcher._proc_fetch_request(assignment, 0, req)
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(len(fetch_requests), 1)
+        self.assertEqual(timeout, 1.0)
+
+    @run_until_complete
+    async def test_get_actions_per_node_min_of_prefetch_and_fetch_backoff(self):
+        client, subscriptions, fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=1000, fetcher_timeout=2.0
+        )
+
+        tp0 = TopicPartition("test", 0)
+        tp1 = TopicPartition("test", 1)
+        subscriptions.assign_from_user({tp0, tp1})
+        assignment = subscriptions.subscription.assignment
+        subscriptions.seek(tp0, 0)
+        subscriptions.seek(tp1, 0)
+
+        req = FetchRequest(-1, 100, 100, [("test", [(0, 0, 100000)])])
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+
+        # Prefetch backoff (0.15s) < fetch backoff (1.0s)
+        await fetcher._proc_fetch_request(assignment, 0, req)
+        fetcher._records[tp1] = FetchError(
+            error=OffsetOutOfRangeError({}), backoff=0.15
+        )
+        _, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 0.15)
+
+        # Fetch backoff (0.2s) < prefetch backoff (1.0s)
+        fetcher._retry_backoff = 0.2
+        await fetcher._proc_fetch_request(assignment, 0, req)
+        fetcher._records[tp1] = FetchError(error=OffsetOutOfRangeError({}), backoff=1.0)
+        _, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 0.2)
+
+    @run_until_complete
+    async def test_fetch_requests_routine_backs_off_while_metadata_pending(self):
+        client, subscriptions, _fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=150, fetcher_timeout=1.0, pause_routine=False
+        )
+        pending_metadata = asyncio.get_running_loop().create_future()
+        client.force_metadata_update = mock.MagicMock(return_value=pending_metadata)
+
+        tp0 = TopicPartition("test", 0)
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+        subscriptions.assign_from_user({tp0})
+        subscriptions.seek(tp0, 0)
+
+        await asyncio.sleep(0.22)
+        # With 150ms backoff, over 220ms the routine should issue at most 2 fetches
+        # instead of spinning in a tight loop.
+        self.assertGreaterEqual(client.send.call_count, 1)
+        self.assertLessEqual(client.send.call_count, 2)
+
+    @run_until_complete
+    async def test_fetch_backoff_does_not_delay_new_leader_or_kip392_fallback(self):
+        client, subscriptions, fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=5000, fetcher_timeout=1.0
+        )
+        tp0 = TopicPartition("test", 0)
+        req = FetchRequest(-1, 100, 100, [("test", [(0, 0, 100000)])])
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+        client.cluster.broker_metadata = mock.MagicMock(return_value=mock.Mock())
+        subscriptions.assign_from_user({tp0})
+        assignment = subscriptions.subscription.assignment
+        subscriptions.seek(tp0, 0)
+
+        # Follower (node 7) rejects with NotLeader while cluster knows leader is 1.
+        fetcher._update_preferred_read_replica(tp0, 7)
+        client.cluster.leader_for_partition.return_value = 1
+        await fetcher._proc_fetch_request(assignment, 7, req)
+
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(len(fetch_requests), 1)
+        self.assertEqual(fetch_requests[0][0], 1)
+        self.assertEqual(timeout, 1.0)
+
+        # If leader 1 immediately hints follower 7 again, keep backing off 7.
+        fetcher._update_preferred_read_replica(tp0, 7)
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5.0)
+
+        # Same node (1) rejecting backs off until metadata moves tp0 to node 2.
+        fetcher._preferred_read_replica.pop(tp0, None)
+        await fetcher._proc_fetch_request(assignment, 1, req)
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5.0)
+
+        client.cluster.leader_for_partition.return_value = 2
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(len(fetch_requests), 1)
+        self.assertEqual(fetch_requests[0][0], 2)
+        self.assertEqual(timeout, 1.0)
+
+        # Flipping metadata back to node 1 still respects node 1's active backoff.
+        client.cluster.leader_for_partition.return_value = 1
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5.0)
+
+    @run_until_complete
+    async def test_fetch_requests_routine_clears_fetch_backoff_on_unassign(self):
+        client, subscriptions, _fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=5000, fetcher_timeout=1.0, pause_routine=False
+        )
+        pending_metadata = asyncio.get_running_loop().create_future()
+        client.force_metadata_update = mock.MagicMock(return_value=pending_metadata)
+        tp0 = TopicPartition("test", 0)
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+        subscriptions.assign_from_user({tp0})
+        subscriptions.seek(tp0, 0)
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while client.send.call_count < 1:
+            if asyncio.get_running_loop().time() > deadline:
+                self.fail("Expected initial fetch request")
+            await asyncio.sleep(0.01)
+
+        # Confirm the routine is backed off before unassigning.
+        await asyncio.sleep(0.05)
+        self.assertEqual(client.send.call_count, 1)
+
+        # Reassigning the same partition clears stale backoff and fetches immediately.
+        subscriptions.unsubscribe()
+        subscriptions.assign_from_user({tp0})
+        subscriptions.seek(tp0, 0)
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while client.send.call_count < 2:
+            if asyncio.get_running_loop().time() > deadline:
+                self.fail("Expected fetch to resume immediately after reassignment")
+            await asyncio.sleep(0.01)
