@@ -904,6 +904,125 @@ class TestFetcher(unittest.TestCase):
         self.assertLessEqual(timeout, 5.0)
 
     @run_until_complete
+    async def test_fetch_backoff_tracks_multiple_rejecting_brokers(self):
+        client, subscriptions, fetcher = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=5000, fetcher_timeout=1.0
+        )
+        tp0 = TopicPartition("test", 0)
+        req = FetchRequest(-1, 100, 100, [("test", [(0, 0, 100000)])])
+
+        async def send(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client.send = mock.MagicMock(side_effect=send)
+        subscriptions.assign_from_user({tp0})
+        assignment = subscriptions.subscription.assignment
+        subscriptions.seek(tp0, 0)
+
+        # Broker 1 rejects tp0.
+        client.cluster.leader_for_partition.return_value = 1
+        await fetcher._proc_fetch_request(assignment, 1, req)
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5.0)
+
+        # Metadata moves tp0 to broker 2, which also rejects it.
+        client.cluster.leader_for_partition.return_value = 2
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(len(fetch_requests), 1)
+        self.assertEqual(fetch_requests[0][0], 2)
+        await fetcher._proc_fetch_request(assignment, 2, req)
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5.0)
+
+        # Switching back to broker 1 must still honor broker 1's active backoff.
+        client.cluster.leader_for_partition.return_value = 1
+        fetch_requests, _, timeout, _, _ = fetcher._get_actions_per_node(assignment)
+        self.assertEqual(fetch_requests, [])
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 5.0)
+
+    @run_until_complete
+    async def test_fetch_requests_routine_wakes_on_metadata_update_for_new_leader(self):
+        tp0 = TopicPartition("test", 0)
+
+        # Part 1: metadata resolves with same leader -> no extra fetch during backoff.
+        client1, subscriptions1, fetcher1 = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=5000, fetcher_timeout=5.0, pause_routine=False
+        )
+        md_fut_same = asyncio.get_running_loop().create_future()
+        client1.force_metadata_update = mock.MagicMock(return_value=md_fut_same)
+        fetcher1._get_actions_per_node = mock.MagicMock(
+            wraps=fetcher1._get_actions_per_node
+        )
+
+        async def send_not_leader(node, request):
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client1.send = mock.MagicMock(side_effect=send_not_leader)
+        subscriptions1.assign_from_user({tp0})
+        subscriptions1.seek(tp0, 0)
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while client1.force_metadata_update.call_count < 1:
+            if asyncio.get_running_loop().time() > deadline:
+                self.fail("Expected initial fetch request and metadata refresh")
+            await asyncio.sleep(0.01)
+
+        # Let the routine enter asyncio.wait before resolving metadata.
+        await asyncio.sleep(0.05)
+        fetcher1._get_actions_per_node.reset_mock()
+        md_fut_same.set_result(True)
+        await asyncio.sleep(0.05)
+        self.assertEqual(client1.send.call_count, 1)
+        self.assertLessEqual(fetcher1._get_actions_per_node.call_count, 3)
+
+        # Part 2: metadata resolves with a new leader -> wakes and fetches immediately.
+        client2, subscriptions2, _fetcher2 = await self._make_backoff_test_fetcher(
+            retry_backoff_ms=5000, fetcher_timeout=5.0, pause_routine=False
+        )
+        md_fut_new = asyncio.get_running_loop().create_future()
+        client2.force_metadata_update = mock.MagicMock(return_value=md_fut_new)
+        sent_nodes = []
+
+        async def send_track_nodes(node, request):
+            sent_nodes.append(node)
+            return FetchResponse(
+                [("test", [(0, NotLeaderForPartitionError.errno, 0, b"")])]
+            )
+
+        client2.send = mock.MagicMock(side_effect=send_track_nodes)
+        subscriptions2.assign_from_user({tp0})
+        subscriptions2.seek(tp0, 0)
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while client2.force_metadata_update.call_count < 1:
+            if asyncio.get_running_loop().time() > deadline:
+                self.fail("Expected initial fetch on node 0 and metadata refresh")
+            await asyncio.sleep(0.01)
+
+        # Let the routine park in asyncio.wait on the 5s backoff before updating.
+        await asyncio.sleep(0.05)
+        self.assertEqual(sent_nodes, [0])
+        client2.cluster.leader_for_partition.return_value = 1
+        md_fut_new.set_result(True)
+
+        deadline = asyncio.get_running_loop().time() + 0.5
+        while len(sent_nodes) < 2:
+            if asyncio.get_running_loop().time() > deadline:
+                self.fail("Expected fetch on new leader 1 after metadata update")
+            await asyncio.sleep(0.01)
+
+        self.assertEqual(sent_nodes, [0, 1])
+
+    @run_until_complete
     async def test_fetch_requests_routine_clears_fetch_backoff_on_unassign(self):
         client, subscriptions, _fetcher = await self._make_backoff_test_fetcher(
             retry_backoff_ms=5000, fetcher_timeout=1.0, pause_routine=False
