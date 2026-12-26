@@ -26,6 +26,9 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Fix spurious ``NotEnoughReplicasError`` retries in transactions that commit
+  consumer offsets. The producer no longer has a ``TxnOffsetCommit`` request and
+  a produce request in flight at the same time (issue #1172).
 
 Breaking changes:
 

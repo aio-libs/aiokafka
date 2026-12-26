@@ -119,6 +119,7 @@ class Sender:
                 # another once that is done.
                 txn_manager = self._txn_manager
                 muted_partitions = self._muted_partitions
+                committing_offsets = False
                 if txn_manager is not None and txn_manager.transactional_id is not None:
                     if txn_task is None or txn_task.done():
                         txn_task = self._maybe_do_transactional_request()
@@ -133,13 +134,21 @@ class Sender:
                     muted_partitions = (
                         muted_partitions | txn_manager.partitions_to_add()
                     )
-                (
-                    batches,
-                    unknown_leaders_exist,
-                ) = self._message_accumulator.drain_by_nodes(
-                    ignore_nodes=self._in_flight,
-                    muted_partitions=muted_partitions,
-                )
+                    committing_offsets = txn_manager.offsets_to_commit() is not None
+                # A TxnOffsetCommitRequest and a ProduceRequest must not be in
+                # flight together. Brokers verify both with the transaction
+                # coordinator and can reject the produce with
+                # NotEnoughReplicasError if the two overlap.
+                if committing_offsets:
+                    batches, unknown_leaders_exist = {}, False
+                else:
+                    (
+                        batches,
+                        unknown_leaders_exist,
+                    ) = self._message_accumulator.drain_by_nodes(
+                        ignore_nodes=self._in_flight,
+                        muted_partitions=muted_partitions,
+                    )
 
                 # create produce task for every batch
                 for node_id, node_batches in batches.items():
@@ -158,7 +167,7 @@ class Sender:
                     # try to update cluster metadata and wait backoff time
                     fut = self.client.force_metadata_update()
                     waiters.add(fut)
-                else:
+                elif not committing_offsets:
                     waiters.add(self._message_accumulator.waiter())
 
                 # wait when:
@@ -313,6 +322,9 @@ class Sender:
         # Now commit the added group's offset
         commit_data = txn_manager.offsets_to_commit()
         if commit_data is not None:
+            # Wait for the produce requests in flight to finish first
+            if self._in_flight:
+                return None
             offsets, group_id = commit_data
             return asyncio.create_task(self._do_txn_offset_commit(offsets, group_id))
 
