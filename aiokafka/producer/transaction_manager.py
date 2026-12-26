@@ -162,6 +162,11 @@ class TransactionManager:
         for _, _, fut in self._pending_txn_offsets:
             fut.set_exception(exc)
         self._pending_txn_offsets.clear()
+        # An idempotent producer has no transaction waiter, and a
+        # transactional one only gets it in `begin_transaction()`. The error
+        # is already reported through the message accumulator in both cases.
+        if self._transaction_waiter is None:
+            return
         # There may be an abortable error. We just override it
         if self._transaction_waiter.done():
             self._transaction_waiter = asyncio.get_running_loop().create_future()

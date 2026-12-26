@@ -1,5 +1,6 @@
 import pytest
 
+from aiokafka.errors import KafkaError
 from aiokafka.producer.transaction_manager import TransactionManager
 from aiokafka.structs import TopicPartition
 
@@ -40,3 +41,28 @@ def test_txn_manager(txn_manager):
     # sequence number should wrap around 32 bit signed integers
     txn_manager.increment_sequence_number(tp1, 2**32 - 5)
     assert txn_manager.sequence_number(tp1) == -4
+
+
+async def test_fatal_error_without_a_started_transaction():
+    # An idempotent-only producer (``enable_idempotence=True`` and no
+    # ``transactional_id``) has a manager, but ``begin_transaction()`` is
+    # never called for it, so there is no transaction waiter to fail.
+    txn_manager = TransactionManager(None, 20000)
+    assert txn_manager._transaction_waiter is None
+
+    txn_manager.fatal_error(KafkaError("Unexpected error during batch delivery"))
+
+    assert txn_manager.is_fatal_error()
+    assert txn_manager._transaction_waiter is None
+
+
+async def test_fatal_error_still_fails_a_started_transaction(txn_manager):
+    txn_manager.set_pid_and_epoch(123, 321)
+    txn_manager.begin_transaction()
+    waiter = txn_manager._transaction_waiter
+
+    exc = KafkaError("Unexpected error during batch delivery")
+    txn_manager.fatal_error(exc)
+
+    assert txn_manager.is_fatal_error()
+    assert waiter.exception() is exc
