@@ -535,11 +535,15 @@ class AIOKafkaAdminClient:
         if group_coordinator_id is None:
             group_coordinator_id = await self.find_coordinator(group_id)
         response = await self._send_request(request, group_coordinator_id)
+        if response.API_VERSION >= 2 and response.error_code:
+            raise for_code(response.error_code)(
+                f"Unable to get offsets for group {group_id}"
+            )
         response_dict = {}
         for topic, partitions in response.topics:
             for partition, offset, metadata, error_code in partitions:
                 if error_code:
-                    err = for_code(response.error_code)
+                    err = for_code(error_code)
                     raise err(f"Unable to get offset info for {topic} and {partition}")
                 tp = TopicPartition(topic, partition)
                 offset_plus_meta = OffsetAndMetadata(offset, metadata)

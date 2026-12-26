@@ -26,6 +26,9 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Fix ``AIOKafkaAdminClient.list_consumer_group_offsets()`` returning empty
+  results on coordinator errors and raising the wrong exception for partition
+  errors.
 
 Breaking changes:
 
