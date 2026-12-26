@@ -281,8 +281,8 @@ class AIOKafkaConsumer:
             loop = asyncio.get_running_loop()
         else:
             warnings.warn(
-                "The loop argument is deprecated since 0.7.1, "
-                "and scheduled for removal in 0.9.0",
+                "The `loop` parameter has been deprecated since 0.7.1 "
+                "and will be removed in a future release.",
                 DeprecationWarning,
                 stacklevel=2,
             )
