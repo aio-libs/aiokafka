@@ -22,6 +22,7 @@
 import struct
 from typing import final
 
+from aiokafka.codec import DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES
 from aiokafka.errors import CorruptRecordException
 from aiokafka.util import NO_EXTENSIONS
 
@@ -43,7 +44,12 @@ class _MemoryRecordsPy(MemoryRecordsProtocol):
     # Minimum space requirements for Record V0
     MIN_SLICE = LOG_OVERHEAD + _LegacyRecordBatchPy.RECORD_OVERHEAD_V0
 
-    def __init__(self, bytes_data: bytes) -> None:
+    def __init__(
+        self,
+        bytes_data: bytes,
+        decompressed_batch_max_bytes: int = DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
+    ) -> None:
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         self._buffer = bytes_data
         self._pos: int = 0
         # We keep one slice ahead so `has_next` will return very fast
@@ -99,9 +105,11 @@ class _MemoryRecordsPy(MemoryRecordsProtocol):
         self._cache_next()
         magic = next_slice[_magic_offset]
         if magic >= 2:  # pragma: no cover
-            return DefaultRecordBatch(next_slice)
+            return DefaultRecordBatch(next_slice, self._decompressed_batch_max_bytes)
         else:
-            return LegacyRecordBatch(next_slice, magic)
+            return LegacyRecordBatch(
+                next_slice, magic, self._decompressed_batch_max_bytes
+            )
 
 
 MemoryRecords: type[MemoryRecordsProtocol]

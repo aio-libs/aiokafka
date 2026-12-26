@@ -33,12 +33,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-snappy = ["cramjam"]
-# v2.8.0 adds support for independent-block mode
-lz4 = ["cramjam >=2.8.0"]
-zstd = ["cramjam; python_version <'3.14'"]
+# cramjam 2.8.0 adds support for independent-block mode for LZ4.
+# cramjam 2.15.0 adds `max_output_size` to decompression methods for all codecs.
+snappy = ["cramjam >=2.15.0"]
+lz4 = ["cramjam >=2.15.0"]
+zstd = ["cramjam >=2.15.0; python_version <'3.14'"]
 gssapi = ["gssapi"]
-all = ["cramjam >=2.8.0", "gssapi"]
+all = ["cramjam >=2.15.0", "gssapi"]
 
 [tool.setuptools.dynamic]
 version = { attr = "aiokafka.__version__" }

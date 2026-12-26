@@ -8,6 +8,7 @@ import warnings
 from aiokafka import __version__
 from aiokafka.abc import ConsumerRebalanceListener
 from aiokafka.client import AIOKafkaClient
+from aiokafka.codec import DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES
 from aiokafka.conn import DEFAULT_RECEIVE_MESSAGE_MAX_BYTES
 from aiokafka.coordinator.assignors.roundrobin import RoundRobinPartitionAssignor
 from aiokafka.errors import (
@@ -95,15 +96,20 @@ class AIOKafkaConsumer:
             happens, the consumer can get stuck trying to fetch a large
             message on a certain partition. Default: 1048576.
         max_poll_records (int): The maximum number of records returned in a
-            single call to :meth:`.getmany`. Defaults ``None``, no limit.
+            single call to :meth:`.getmany`. Defaults to 500. Set to ``None``
+            for no limit.
         request_timeout_ms (int): Client request timeout in milliseconds.
             Default: 40000.
         receive_message_max_bytes (int): Maximum response frame size in bytes,
             excluding the four-byte length prefix. Negative or oversized frames
             close the connection. Allow room for fetch data and protocol overhead,
             including a first batch larger than the requested fetch limits.
-            This is a strict cap and does not limit decompressed record size.
+            This is a strict cap. For decompressed batches, see
+            ``decompressed_batch_max_bytes``.
             Default: 104857600 (100 MiB).
+        decompressed_batch_max_bytes (int): Maximum decompressed payload size
+            of a single compressed record batch. Batches exceeding this limit
+            raise CorruptRecordException. Default: 104857600 (100 MiB).
         retry_backoff_ms (int): Milliseconds to backoff when retrying on
             errors. Default: 100.
         auto_offset_reset (str): A policy for resetting offsets on
@@ -261,7 +267,7 @@ class AIOKafkaConsumer:
         session_timeout_ms=10000,
         heartbeat_interval_ms=3000,
         consumer_timeout_ms=200,
-        max_poll_records=None,
+        max_poll_records=500,
         ssl_context=None,
         security_protocol="PLAINTEXT",
         api_version=None,
@@ -276,7 +282,18 @@ class AIOKafkaConsumer:
         sasl_oauth_token_provider=None,
         client_rack=None,
         receive_message_max_bytes=DEFAULT_RECEIVE_MESSAGE_MAX_BYTES,
+        decompressed_batch_max_bytes=DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
     ):
+        if (
+            not isinstance(decompressed_batch_max_bytes, int)
+            or isinstance(decompressed_batch_max_bytes, bool)
+            or not 0 < decompressed_batch_max_bytes < sys.maxsize
+        ):
+            raise ValueError(
+                "decompressed_batch_max_bytes must be an integer between "
+                f"1 and {sys.maxsize - 1}"
+            )
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         if loop is None:
             loop = asyncio.get_running_loop()
         else:
@@ -399,6 +416,7 @@ class AIOKafkaConsumer:
             fetch_max_bytes=self._fetch_max_bytes,
             fetch_max_wait_ms=self._fetch_max_wait_ms,
             max_partition_fetch_bytes=self._max_partition_fetch_bytes,
+            decompressed_batch_max_bytes=self._decompressed_batch_max_bytes,
             check_crcs=self._check_crcs,
             fetcher_timeout=self._consumer_timeout,
             retry_backoff_ms=self._retry_backoff_ms,

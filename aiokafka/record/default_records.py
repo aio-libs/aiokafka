@@ -63,6 +63,7 @@ from typing import Any, Self, final
 
 import aiokafka.codec as codecs
 from aiokafka.codec import (
+    DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
     gzip_decode,
     gzip_encode,
     lz4_decode,
@@ -149,7 +150,12 @@ class DefaultRecordBase:
 
 @final
 class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
-    def __init__(self, buffer: bytes | bytearray | memoryview) -> None:
+    def __init__(
+        self,
+        buffer: bytes | bytearray | memoryview,
+        decompressed_batch_max_bytes: int = DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
+    ) -> None:
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         self._buffer = bytearray(buffer)
         self._header_data: tuple[
             int, int, int, int, int, int, int, int, int, int, int, int, int
@@ -227,13 +233,21 @@ class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
                 data = memoryview(self._buffer)[self._pos :]
                 uncompressed: Buffer
                 if compression_type == self.CODEC_GZIP:
-                    uncompressed = gzip_decode(data)
+                    uncompressed = gzip_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes
+                    )
                 elif compression_type == self.CODEC_SNAPPY:
-                    uncompressed = snappy_decode(data)
+                    uncompressed = snappy_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes
+                    )
                 elif compression_type == self.CODEC_LZ4:
-                    uncompressed = lz4_decode(data)
+                    uncompressed = lz4_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes
+                    )
                 elif compression_type == self.CODEC_ZSTD:
-                    uncompressed = zstd_decode(data)
+                    uncompressed = zstd_decode(
+                        data, max_output_size=self._decompressed_batch_max_bytes
+                    )
                 else:
                     # Must not be possible
                     raise RuntimeError(

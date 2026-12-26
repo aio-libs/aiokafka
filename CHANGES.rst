@@ -29,6 +29,8 @@ Bugfixes:
 
 Breaking changes:
 
+* Change the default ``max_poll_records`` for ``AIOKafkaConsumer`` from no
+  limit to 500. Set it to ``None`` to retain the previous behavior.
 * Replace the experimental ``ProducerMetricsCollector`` / ``metrics_collector``
   API released in 0.15.0 with ``ProducerListener`` / ``listeners=[listener]``
   and remove the ``aiokafka.metrics`` module, without compatibility aliases
@@ -39,6 +41,8 @@ Security:
 * Reject negative or oversized response frame lengths before reading the frame
   body. Add a strict ``receive_message_max_bytes`` limit to consumers, producers,
   and admin clients, defaulting to 100 MiB.
+* Add ``decompressed_batch_max_bytes`` to ``AIOKafkaConsumer`` to limit the
+  decoded size of compressed record batches (100 MiB by default).
 
 
 0.15.0 (2026-10-28)

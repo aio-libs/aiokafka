@@ -6,6 +6,7 @@ import time
 from itertools import chain
 
 import aiokafka.errors as Errors
+from aiokafka.codec import DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES
 from aiokafka.errors import ConsumerStoppedError, KafkaTimeoutError, RecordTooLargeError
 from aiokafka.protocol.fetch import FetchRequest
 from aiokafka.protocol.offset import OffsetRequest
@@ -394,6 +395,7 @@ class Fetcher:
         auto_offset_reset="latest",
         isolation_level="read_uncommitted",
         client_rack=None,
+        decompressed_batch_max_bytes=DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
     ):
         self._client = client
         self._loop = client._loop
@@ -401,6 +403,7 @@ class Fetcher:
         self._value_deserializer = value_deserializer
         self._fetch_min_bytes = fetch_min_bytes
         self._fetch_max_bytes = fetch_max_bytes
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         self._fetch_max_wait_ms = fetch_max_wait_ms
         self._max_partition_fetch_bytes = max_partition_fetch_bytes
         self._check_crcs = check_crcs
@@ -819,7 +822,9 @@ class Fetcher:
 
                     # part_data also contains lso, aborted_transactions.
                     # message_set is last
-                    records = MemoryRecords(part_data[-1])
+                    records = MemoryRecords(
+                        part_data[-1], self._decompressed_batch_max_bytes
+                    )
                     if records.has_next():
                         log.debug(
                             "Adding fetched record for partition %s with"

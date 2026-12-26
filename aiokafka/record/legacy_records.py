@@ -10,6 +10,7 @@ from typing import Any, Literal, Never, final
 
 import aiokafka.codec as codecs
 from aiokafka.codec import (
+    DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
     gzip_decode,
     gzip_encode,
     lz4_decode,
@@ -115,7 +116,13 @@ class _LegacyRecordBatchPy(LegacyRecordBase, LegacyRecordBatchProtocol):
     is_transactional: bool = False
     producer_id: int | None = None
 
-    def __init__(self, buffer: bytes | bytearray | memoryview, magic: int):
+    def __init__(
+        self,
+        buffer: bytes | bytearray | memoryview,
+        magic: int,
+        decompressed_batch_max_bytes: int = DEFAULT_DECOMPRESSED_BATCH_MAX_BYTES,
+    ):
+        self._decompressed_batch_max_bytes = decompressed_batch_max_bytes
         self._buffer = memoryview(buffer)
         self._magic = magic
 
@@ -173,9 +180,13 @@ class _LegacyRecordBatchPy(LegacyRecordBase, LegacyRecordBatchProtocol):
         assert self._assert_has_codec(compression_type)
         uncompressed: Buffer
         if compression_type == self.CODEC_GZIP:
-            uncompressed = gzip_decode(data)
+            uncompressed = gzip_decode(
+                data, max_output_size=self._decompressed_batch_max_bytes
+            )
         elif compression_type == self.CODEC_SNAPPY:
-            uncompressed = snappy_decode(data)
+            uncompressed = snappy_decode(
+                data, max_output_size=self._decompressed_batch_max_bytes
+            )
         elif compression_type == self.CODEC_LZ4:
             if self._magic == 0:
                 # https://issues.apache.org/jira/browse/KAFKA-3160
@@ -183,7 +194,9 @@ class _LegacyRecordBatchPy(LegacyRecordBase, LegacyRecordBatchProtocol):
                     "LZ4 is not supported for broker version 0.8/0.9"
                 )
             else:
-                uncompressed = lz4_decode(data)
+                uncompressed = lz4_decode(
+                    data, max_output_size=self._decompressed_batch_max_bytes
+                )
         else:
             # Must not be possible
             raise RuntimeError(f"Invalid compression codec {compression_type:#04x}")
