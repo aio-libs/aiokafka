@@ -13,6 +13,9 @@ New features:
 
 Bugfixes:
 
+* Fix unhandled ``KeyError`` in the event loop callback when
+  ``MessageAccumulator.fail_all()`` fails a batch that was previously
+  reenqueued for retry.
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
 * Limit the record batches in each produce request to ``max_request_size``, as
