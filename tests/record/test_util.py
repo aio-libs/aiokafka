@@ -68,6 +68,13 @@ def test_size_of_varint(encoded: bytes, decoded: int) -> None:
     assert util.size_of_varint(decoded) == len(encoded)
 
 
+@pytest.mark.parametrize("length", [7, 8, 9, 16, 17, 31])
+def test_crc32c_byte_order(length: int) -> None:
+    # Distinct bytes expose reversed words in the software CRC on big-endian hosts.
+    data = bytes(range(length))
+    assert util.calc_crc32c(data) == util.calc_crc32c_py(data)
+
+
 def test_crc32c() -> None:
     def make_crc(data: bytes) -> bytes:
         crc = util.calc_crc32c(data)
