@@ -808,3 +808,57 @@ class TestKafkaProducerIntegration(KafkaIntegrationTestCase):
             self.topic, b"msg", partition=0, headers=[("type", b"Normal")]
         )
         self.assertEqual(resp.partition, 0)
+
+
+@pytest.mark.parametrize("cancel_first", [True, False])
+async def test_stop_waits_for_shared_shutdown(cancel_first):
+    producer = AIOKafkaProducer(enable_idempotence=True)
+    producer._txn_manager.set_pid_and_epoch(1, 0)
+    await producer._sender.start()
+    flushing = asyncio.Event()
+    delivered = asyncio.Event()
+
+    async def flush():
+        flushing.set()
+        await delivered.wait()
+
+    producer._message_accumulator.flush = mock.AsyncMock(side_effect=flush)
+    close_client = producer.client.close
+    producer.client.close = mock.AsyncMock(wraps=close_client)
+    first = asyncio.create_task(producer.stop())
+    try:
+        await asyncio.wait_for(flushing.wait(), 1)
+        if cancel_first:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+
+        second = asyncio.create_task(producer.stop())
+        await asyncio.sleep(0)
+        assert not second.done()
+        producer.client.close.assert_not_awaited()
+        delivered.set()
+        await asyncio.wait_for(second, 1)
+        if not cancel_first:
+            await first
+        await producer.stop()
+        assert producer._sender.sender_task.done()
+        producer._message_accumulator.flush.assert_awaited_once()
+        producer.client.close.assert_awaited_once()
+    finally:
+        delivered.set()
+        await asyncio.gather(first, return_exceptions=True)
+        await producer._sender.close()
+        await close_client()
+
+
+async def test_stop_retries_failed_cleanup():
+    producer = AIOKafkaProducer()
+    with (
+        mock.patch.object(producer.client, "close", side_effect=OSError),
+        pytest.raises(OSError),
+    ):
+        await producer.stop()
+    assert not producer._closed
+    await producer.stop()
+    assert producer._closed
