@@ -1,0 +1,103 @@
+[format]
+docstring-code-format = true
+
+[lint]
+ignore = [
+  "B011",  # Do not `assert False`
+  "PLR0911",  # Too many ...  # TODO: Reduce complexity
+  "PLR0912",  # Too many ...  # TODO: Reduce complexity
+  "PLR0913",  # Too many arguments in function definition
+  "PLR0915",  # Too many ...  # TODO: Reduce complexity
+  "PLR2004",  # Magic value used in comparison
+  "PLW2901",  # ... loop variable ... overwritten by assignment target  # Too many false positives
+  "RUF012",  # Mutable class attributes should be annotated with `typing.ClassVar`  # Too many false positives
+  "S101",  # Use of `assert` detected
+  "SIM108",  # Use ternary operator
+  "TRY003",  # Avoid specifying long messages outside the exception class  # Too many false positives
+  "TRY400",  # Use `logging.exception` instead of `logging.error`  # Too many false positives
+]
+# For the reference, check https://docs.astral.sh/ruff/rules/
+# The commented-out entries list the rule families that aren't enabled
+select = [
+  "A",  # flake8-builtins
+  # AIR Airflow
+  # All "ANN" rules are covered by mypy, except "ANN204"
+  # ANN flake8-annotations
+  # TODO: Uncomment after adding annotations to all modules
+  # "ANN204",  # Missing return type annotation for special method ...
+  # ARG flake8-unused-arguments
+  "ASYNC",  # flake8-async
+  "B",  # flake8-bugbear
+  "BLE",  # flake8-blind-except
+  "C4",  # flake8-comprehensions
+  # C90 mccabe
+  # COM flake8-commas
+  # CPY flake8-copyright
+  # D pydocstyle
+  # DJ flake8-django
+  # DOC pydoclint
+  "DTZ",  # flake8-datetimez
+  "E",  # pycodestyle
+  # EM flake8-errmsg
+  # ERA eradicate
+  "EXE",  # flake8-executable
+  "F",  # pyflakes
+  "FA",  # flake8-future-annotations
+  # FAST FastAPI
+  # FBT flake8-boolean-trap
+  # FIX flake8-fixme
+  "FLY",  # flynt
+  "FURB",  # refurb
+  "G",  # flake8-logging-format
+  "I",  # isort
+  "ICN",  # flake8-import-conventions
+  "INP",  # flake8-no-pep420
+  # INT flake8-gettext
+  "ISC",  # flake8-implicit-str-concat
+  "LOG",  # flake8-logging
+  # N pep8-naming
+  # NPY NumPy-specific rules
+  # PD pandas-vet
+  "PERF",  # Perflint
+  "PGH",  # pygrep-hooks
+  "PIE",  # flake8-pie
+  "PL",  # Pylint
+  # TODO: Uncomment (+ enable for test only with `per-file-ignores`?) after
+  # completely moving to pytest style
+  # "PT", # flake8-pytest-style
+  "PTH",  # flake8-use-pathlib
+  "PYI",  # flake8-pyi
+  # Q flake8-quotes
+  "RET501",  # flake8-return  # The rest of RET rules don't improve code and may even worsen readability
+  "RET502",  # flake8-return  # The rest of RET rules don't improve code and may even worsen readability
+  "RET503",  # flake8-return  # The rest of RET rules don't improve code and may even worsen readability
+  # RSE flake8-raise
+  "RUF",  # Ruff-specific
+  "S",  # flake8-bandit
+  "SIM",  # flake8-simplify
+  # SLF flake8-self
+  "SLOT",  # flake8-slots
+  "T10",  # flake8-debugger
+  "T20",  # flake8-print
+  # TC flake8-type-checking
+  # TD flake8-todos
+  "TID",  # flake8-tidy-imports
+  "TRY",  # tryceratops
+  "UP",  # pyupgrade
+  "W",  # pycodestyle
+  "YTT",  # flake8-2020
+]
+
+[lint.per-file-ignores]
+"tests/**.py" = [
+  "PLR0917",  # more than 5 fixtures is fine
+  "S106",  # Possible hardcoded password
+  "S107",  # Possible hardcoded password
+  "S311",  # Standard pseudo-random generators are not suitable for cryptographic purposes
+  "S603",  # `subprocess` call: check for execution of untrusted input
+  "S607",  # Starting a process with a partial executable path
+  "T201",  # `print` found
+]
+
+[lint.pyupgrade]
+keep-runtime-typing = true
