@@ -40,7 +40,8 @@ __all__ = [  # noqa: RUF022
     "MessageSizeTooLargeError",  # 10
     "StaleControllerEpochError",  # 11
     "OffsetMetadataTooLargeError",  # 12
-    "StaleLeaderEpochCodeError",  # 13
+    "NetworkExceptionError",  # 13
+    "StaleLeaderEpochCodeError",  # alias for NetworkExceptionError
     "GroupLoadInProgressError",  # 14
     "GroupCoordinatorNotAvailableError",  # 15
     "NotCoordinatorForGroupError",  # 16
@@ -374,11 +375,16 @@ class OffsetMetadataTooLargeError(BrokerResponseError):
     )
 
 
-# TODO is this deprecated?
-# https://cwiki.apache.org/confluence/display/KAFKA/A+Guide+To+The+Kafka+Protocol#AGuideToTheKafkaProtocol-ErrorCodes
-class StaleLeaderEpochCodeError(BrokerResponseError):
+class NetworkExceptionError(BrokerResponseError):
     errno = 13
-    message = "STALE_LEADER_EPOCH_CODE"
+    message = "NETWORK_EXCEPTION"
+    description = "The server disconnected before a response was received."
+    retriable = True
+    invalid_metadata = True
+
+
+# Backward compatibility
+StaleLeaderEpochCodeError = NetworkExceptionError
 
 
 class GroupLoadInProgressError(BrokerResponseError):

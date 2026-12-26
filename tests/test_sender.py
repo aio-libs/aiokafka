@@ -1,6 +1,7 @@
 import asyncio
 from unittest import mock
 
+from aiokafka import errors
 from aiokafka.client import AIOKafkaClient, ConnectionGroup, CoordinationType
 from aiokafka.errors import (
     ConcurrentTransactions,
@@ -55,6 +56,32 @@ from aiokafka.structs import OffsetAndMetadata, TopicPartition
 from ._testutil import KafkaIntegrationTestCase, run_until_complete
 
 LOG_APPEND_TIME = 1
+
+
+def test_produce_network_exception() -> None:
+    sender = mock.Mock(_txn_manager=None)
+    active, expired = mock.Mock(), mock.Mock()
+    active.expired.return_value = False
+    expired.expired.return_value = True
+    handler = SendProduceReqHandler(
+        sender,
+        {TopicPartition("topic", 0): active, TopicPartition("topic", 1): expired},
+    )
+    response = ProduceResponse_v4(
+        throttle_time_ms=0,
+        topics=[("topic", [(0, 13, -1, -1), (1, 13, -1, -1)])],
+    )
+
+    handler.handle_response(response)
+
+    active.failure.assert_not_called()
+    assert handler._to_reenqueue == [active]
+    sender.client.force_metadata_update.assert_called_once_with()
+    expired.failure.assert_called_once()
+    error = expired.failure.call_args.kwargs["exception"]
+    assert isinstance(error, errors.NetworkExceptionError)
+    assert isinstance(error, errors.StaleLeaderEpochCodeError)
+    assert error.message == "NETWORK_EXCEPTION"
 
 
 class TestSender(KafkaIntegrationTestCase):
