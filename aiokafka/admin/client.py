@@ -181,9 +181,10 @@ class AIOKafkaAdminClient:
         if self._is_not_controller(response):
             # 2nd attempt, as cluster metadata is outdated
             await self._client.force_metadata_update()
-            response = await self._send_request_to_node(
-                self._client.cluster.controller.nodeId, request
-            )
+            controller = self._client.cluster.controller
+            # The new controller may not be elected yet
+            if controller is not None:
+                response = await self._send_request_to_node(controller.nodeId, request)
         return response
 
     @staticmethod

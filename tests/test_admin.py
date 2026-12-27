@@ -318,3 +318,20 @@ async def test_retry_with_new_controller(
 
     assert [call.args[0] for call in send_mock.await_args_list] == [1, 2]
     assert response == response_type(0, [("topic", 0, *error_details)])
+
+
+async def test_no_retry_without_new_controller():
+    admin = AIOKafkaAdminClient()
+    cluster = admin._client.cluster
+    cluster.controller = BrokerMetadata(1, "host1", 9092, None)
+    not_controller = DeleteTopicsResponse_v3(0, [("topic", NotControllerError.errno)])
+
+    async def update_metadata():
+        cluster.controller = None
+
+    with (
+        mock.patch.object(admin._client, "ready", return_value=True),
+        mock.patch.object(admin._client, "force_metadata_update", update_metadata),
+        mock.patch.object(admin._client, "send", return_value=not_controller),
+    ):
+        assert await admin.delete_topics(["topic"]) == not_controller
