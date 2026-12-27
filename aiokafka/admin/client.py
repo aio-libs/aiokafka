@@ -175,16 +175,28 @@ class AIOKafkaAdminClient:
         if self._client.cluster.controller is None:
             await self._client.force_metadata_update()
 
-        # 2 attempts in case cluster metadata is outdated
-        try:
-            return await self._send_request_to_node(
-                self._client.cluster.controller.nodeId, request
-            )
-        except NotControllerError:
+        response = await self._send_request_to_node(
+            self._client.cluster.controller.nodeId, request
+        )
+        if self._is_not_controller(response):
+            # 2nd attempt, as cluster metadata is outdated
             await self._client.force_metadata_update()
-            return await self._send_request_to_node(
+            response = await self._send_request_to_node(
                 self._client.cluster.controller.nodeId, request
             )
+        return response
+
+    @staticmethod
+    def _is_not_controller(response: Response) -> bool:
+        # The broker reports the error for each topic, there is no top-level code.
+        # DeleteTopicsResponse names the field differently from other responses.
+        if hasattr(response, "topic_error_codes"):
+            topic_errors = response.topic_error_codes
+        else:
+            topic_errors = response.topic_errors
+        return any(
+            error_code == NotControllerError.errno for _, error_code, *_ in topic_errors
+        )
 
     @staticmethod
     def _convert_new_topic_request(new_topic):

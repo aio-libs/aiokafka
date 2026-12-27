@@ -26,6 +26,10 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Retry ``create_topics``, ``delete_topics`` and ``create_partitions`` of
+  ``AIOKafkaAdminClient`` with the new controller when the broker responds with
+  ``NOT_CONTROLLER``. Previously the error code was not checked, so the retry
+  never happened.
 
 Breaking changes:
 
