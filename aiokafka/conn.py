@@ -323,8 +323,8 @@ class AIOKafkaConnection:
             # pass error messages to clients on source of error.
             if handshake_response is not None and handshake_response.API_VERSION > 0:
                 resp = await self.send(SaslAuthenticateRequest(payload))
-                exc = Errors.exception_for_code(resp.error_code, resp.error_message)
-                if not isinstance(exc, Errors.NoError):
+                if resp.error_code != Errors.NoError.errno:
+                    exc = Errors.exception_for_code(resp.error_code, resp.error_message)
                     self.close(reason=CloseReason.AUTH_FAILURE, exc=exc)
                     raise exc
                 auth_bytes = resp.sasl_auth_bytes

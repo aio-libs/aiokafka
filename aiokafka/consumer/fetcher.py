@@ -781,7 +781,6 @@ class Fetcher:
         for topic, partitions in response.topics:
             for partition, error_code, highwater, *part_data in partitions:
                 tp = TopicPartition(topic, partition)
-                error = Errors.exception_for_code(error_code)
                 fetch_offset = fetch_offsets[tp]
                 tp_state = assignment.state_value(tp)
                 if not tp_state.has_valid_position or tp_state.position != fetch_offset:
@@ -794,7 +793,7 @@ class Fetcher:
                     )
                     continue
 
-                if isinstance(error, Errors.NoError):
+                if error_code == Errors.NoError.errno:
                     if response.API_VERSION >= 11:
                         # part_data layout: [last_stable_offset,
                         # log_start_offset, aborted_transactions,
@@ -874,15 +873,12 @@ class Fetcher:
                     # Java consumer. The next fetch will go to the leader
                     # until the broker hints another follower.
                     self._preferred_read_replica.pop(tp, None)
-                    if isinstance(
-                        error,
-                        (
-                            Errors.NotLeaderForPartitionError,
-                            Errors.UnknownTopicOrPartitionError,
-                        ),
+                    if error_code in (
+                        Errors.NotLeaderForPartitionError.errno,
+                        Errors.UnknownTopicOrPartitionError.errno,
                     ):
                         self._client.force_metadata_update()
-                    elif isinstance(error, Errors.OffsetOutOfRangeError):
+                    elif error_code == Errors.OffsetOutOfRangeError.errno:
                         if self._default_reset_strategy != OffsetResetStrategy.NONE:
                             tp_state.await_reset(self._default_reset_strategy)
                         else:
@@ -895,7 +891,7 @@ class Fetcher:
                             fetch_offset,
                             tp,
                         )
-                    elif isinstance(error, Errors.TopicAuthorizationFailedError):
+                    elif error_code == Errors.TopicAuthorizationFailedError.errno:
                         log.warning("Not authorized to read from topic %s.", tp.topic)
                         err = TopicAuthorizationFailedError(tp.topic)
                         self._set_error(tp, err)
@@ -903,7 +899,7 @@ class Fetcher:
                     else:
                         log.warning(
                             "Unexpected error while fetching data: %s",
-                            error,
+                            Errors.exception_for_code(error_code),
                         )
         return needs_wakeup
 
@@ -1096,8 +1092,7 @@ class Fetcher:
         for topic, part_data in response.topics:
             for part, error_code, *partition_info in part_data:
                 partition = TopicPartition(topic, part)
-                error = Errors.exception_for_code(error_code)
-                if isinstance(error, Errors.NoError):
+                if error_code == Errors.NoError.errno:
                     if response.API_VERSION == 0:
                         offsets = partition_info[0]
                         assert len(offsets) <= 1, (
@@ -1126,7 +1121,7 @@ class Fetcher:
                         res_offsets[partition] = (offset, timestamp)
                     continue
 
-                if isinstance(error, Errors.UnsupportedForMessageFormatError):
+                if error_code == Errors.UnsupportedForMessageFormatError.errno:
                     # The message format on the broker side is before 0.10.0,
                     # we will simply put None in the response.
                     log.debug(
@@ -1137,14 +1132,19 @@ class Fetcher:
                     )
                     continue
 
-                if isinstance(error, Errors.NotLeaderForPartitionError):
+                error = Errors.exception_for_code(
+                    error_code,
+                    f"Failed to fetch offsets for topic {topic!r}, partition {part} "
+                    f"from broker {node_id}.",
+                )
+                if error_code == Errors.NotLeaderForPartitionError.errno:
                     log.debug(
                         "Attempt to fetch offsets for partition %s "
                         "failed "
                         "due to obsolete leadership information, retrying.",
                         partition,
                     )
-                elif isinstance(error, Errors.UnknownTopicOrPartitionError):
+                elif error_code == Errors.UnknownTopicOrPartitionError.errno:
                     log.warning(
                         "Received unknown topic or partition error in "
                         "ListOffset request for partition %s. The "
@@ -1153,17 +1153,9 @@ class Fetcher:
                         partition,
                     )
                 else:
-                    log.warning(
-                        "Attempt to fetch offsets for partition %s failed due to: %s",
-                        partition,
-                        error,
-                    )
+                    log.warning("ListOffsets request failed: %s", error)
 
-                raise Errors.exception_for_code(
-                    error_code,
-                    f"Failed to fetch offsets for topic {topic!r}, partition {part} "
-                    f"from broker {node_id}.",
-                )
+                raise error
         return res_offsets
 
     async def next_record(self, partitions):

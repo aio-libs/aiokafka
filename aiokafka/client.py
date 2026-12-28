@@ -550,7 +550,6 @@ class AIOKafkaClient:
         request = FindCoordinatorRequest(coordinator_key, coordinator_type)
         resp = await self.send(node_id, request)
         log.debug("Received group coordinator response %s", resp)
-        error = Errors.exception_for_code(resp.error_code)
-        if not isinstance(error, Errors.NoError):
-            raise error
+        if resp.error_code != Errors.NoError.errno:
+            raise Errors.exception_for_code(resp.error_code)
         return resp.coordinator_id

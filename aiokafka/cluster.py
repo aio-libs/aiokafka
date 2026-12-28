@@ -231,8 +231,7 @@ class ClusterMetadata:
                 error_code, topic, is_internal, partitions = topic_data
             if is_internal:
                 _new_internal_topics.add(topic)
-            error = Errors.exception_for_code(error_code)
-            if isinstance(error, Errors.NoError):
+            if error_code == Errors.NoError.errno:
                 _new_partitions[topic] = {}
                 # Starting with v5, MetadataResponse contains more than 5 fields
                 for p_error, partition, leader, replicas, isr, *_ in partitions:
@@ -253,20 +252,24 @@ class ClusterMetadata:
             elif self.need_all_topic_metadata:
                 continue
 
-            elif isinstance(error, Errors.LeaderNotAvailableError):
+            elif error_code == Errors.LeaderNotAvailableError.errno:
                 log.warning(
                     "Topic %s is not available during auto-create initialization",
                     topic,
                 )
-            elif isinstance(error, Errors.UnknownTopicOrPartitionError):
+            elif error_code == Errors.UnknownTopicOrPartitionError.errno:
                 log.error("Topic %s not found in cluster metadata", topic)
-            elif isinstance(error, Errors.TopicAuthorizationFailedError):
+            elif error_code == Errors.TopicAuthorizationFailedError.errno:
                 log.error("Topic %s is not authorized for this client", topic)
                 _new_unauthorized_topics.add(topic)
-            elif isinstance(error, Errors.InvalidTopicError):
+            elif error_code == Errors.InvalidTopicError.errno:
                 log.error("'%s' is not a valid topic name", topic)
             else:
-                log.error("Error fetching metadata for topic %s: %s", topic, error)
+                log.error(
+                    "Error fetching metadata for topic %s: %s",
+                    topic,
+                    Errors.exception_for_code(error_code),
+                )
 
         with self._lock:
             self._brokers = _new_brokers
