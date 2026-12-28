@@ -1069,7 +1069,10 @@ class Fetcher:
                     "offset, wait for metadata refresh",
                     partition,
                 )
-                raise Errors.LeaderNotAvailableError(partition)
+                raise Errors.LeaderNotAvailableError(
+                    "Leader unavailable while fetching offsets for topic "
+                    f"{partition.topic!r}, partition {partition.partition}."
+                )
             else:
                 timestamps_by_node[node_id][partition.topic].append(
                     (partition.partition, timestamp)
@@ -1121,7 +1124,9 @@ class Fetcher:
                             timestamp,
                         )
                         res_offsets[partition] = (offset, timestamp)
-                elif isinstance(error, Errors.UnsupportedForMessageFormatError):
+                    continue
+
+                if isinstance(error, Errors.UnsupportedForMessageFormatError):
                     # The message format on the broker side is before 0.10.0,
                     # we will simply put None in the response.
                     log.debug(
@@ -1130,15 +1135,15 @@ class Fetcher:
                         "0.10.0",
                         partition,
                     )
-                elif isinstance(error, Errors.NotLeaderForPartitionError):
+                    continue
+
+                if isinstance(error, Errors.NotLeaderForPartitionError):
                     log.debug(
                         "Attempt to fetch offsets for partition %s "
                         "failed "
                         "due to obsolete leadership information, retrying.",
                         partition,
                     )
-                    error.args = (partition,)
-                    raise error
                 elif isinstance(error, Errors.UnknownTopicOrPartitionError):
                     log.warning(
                         "Received unknown topic or partition error in "
@@ -1147,16 +1152,18 @@ class Fetcher:
                         "have Describe access to it.",
                         partition,
                     )
-                    error.args = (partition,)
-                    raise error
                 else:
                     log.warning(
                         "Attempt to fetch offsets for partition %s failed due to: %s",
                         partition,
                         error,
                     )
-                    error.args = (partition,)
-                    raise error
+
+                raise Errors.exception_for_code(
+                    error_code,
+                    f"Failed to fetch offsets for topic {topic!r}, partition {part} "
+                    f"from broker {node_id}.",
+                )
         return res_offsets
 
     async def next_record(self, partitions):

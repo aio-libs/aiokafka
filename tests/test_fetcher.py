@@ -21,6 +21,7 @@ from aiokafka.consumer.fetcher import (
 from aiokafka.consumer.subscription_state import SubscriptionState
 from aiokafka.errors import (
     KafkaTimeoutError,
+    LeaderNotAvailableError,
     NoOffsetForPartitionError,
     NotLeaderForPartitionError,
     OffsetOutOfRangeError,
@@ -551,6 +552,12 @@ class TestFetcher(unittest.TestCase):
             with self.assertRaises(KafkaTimeoutError):
                 await fetcher.get_offsets_by_times({tp0: 0}, 1000)
 
+        # Metadata indicates the partition leader is unavailable.
+        with mock.patch.object(client.cluster, "leader_for_partition", return_value=-1):
+            with self.assertRaises(LeaderNotAvailableError) as cm:
+                await fetcher._proc_offset_requests({tp0: 0})
+            self.assertIn("topic 'topic', partition 0", str(cm.exception))
+
         # Broker returns UnsupportedForMessageFormatError
         with mock.patch.object(client, "send") as mocked:
 
@@ -579,8 +586,9 @@ class TestFetcher(unittest.TestCase):
                 )
 
             mocked.side_effect = mock_send
-            with self.assertRaises(NotLeaderForPartitionError):
+            with self.assertRaises(NotLeaderForPartitionError) as cm:
                 await fetcher._proc_offset_request(0, {"topic": (0, 1000)})
+            self.assertIn("topic 'topic', partition 0", str(cm.exception))
 
         # Broker returns UnknownTopicOrPartitionError
         with mock.patch.object(client, "send") as mocked:
@@ -595,11 +603,12 @@ class TestFetcher(unittest.TestCase):
             mocked.side_effect = mock_send
             with (
                 self.assertLogs("aiokafka.consumer.fetcher", "WARN") as cm,
-                self.assertRaises(UnknownTopicOrPartitionError),
+                self.assertRaises(UnknownTopicOrPartitionError) as caught,
             ):
                 await fetcher._proc_offset_request(0, {"topic": (0, 1000)})
             if cm is not None:
                 self.assertIn("Received unknown topic or partition error", cm.output[0])
+            self.assertIn("topic 'topic', partition 0", str(caught.exception))
 
         # A broker may return an error code introduced in a newer version.
         response = OffsetResponse_v1([("topic", [(0, 32767, -1, -1)])])
@@ -607,7 +616,8 @@ class TestFetcher(unittest.TestCase):
             with self.assertRaises(UnknownError) as cm:
                 await fetcher.get_offsets_by_times({tp0: 0}, 1000)
             self.assertEqual(cm.exception.errno, 32767)
-            self.assertEqual(cm.exception.args, (tp0,))
+            self.assertIn("topic 'topic', partition 0", str(cm.exception))
+            self.assertIn("broker 0", str(cm.exception))
 
     @run_until_complete
     async def test_solitary_abort_marker(self):
