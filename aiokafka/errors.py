@@ -74,6 +74,7 @@ __all__ = [  # noqa: RUF022
     "InvalidRequestError",  # 42
     "UnsupportedForMessageFormatError",  # 43
     "PolicyViolationError",  # 44
+    "ProducerFenced",  # 90
     "KafkaUnavailableError",
     "KafkaTimeoutError",
     "KafkaConnectionError",
@@ -220,23 +221,6 @@ class RecordTooLargeError(KafkaError):
 
 class ProducerClosed(KafkaError):
     pass
-
-
-class ProducerFenced(KafkaError):
-    """Another producer with the same transactional ID went online.
-    NOTE: As it seems this will be raised by Broker if transaction timeout
-    occurred also.
-    """
-
-    def __init__(
-        self,
-        msg: str = (
-            "There is a newer producer using the same transactional_id or"
-            "transaction timeout occurred (check that processing time is "
-            "below transaction_timeout_ms)"
-        ),
-    ) -> None:
-        super().__init__(msg)
 
 
 class BrokerResponseError(KafkaError):
@@ -905,6 +889,14 @@ class FencedInstanceIdError(BrokerResponseError):
         "The broker rejected this static consumer since another consumer with the"
         " same group.instance.id has registered with a different member.id."
     )
+
+
+class ProducerFenced(BrokerResponseError):
+    """Another producer with the same transactional ID has fenced this one."""
+
+    errno = 90
+    message = "PRODUCER_FENCED"
+    description = "Another producer with the same transactional ID has fenced this one."
 
 
 _T = TypeVar("_T", bound=type)

@@ -34,6 +34,9 @@ Bugfixes:
 * Preserve unrecognized broker error codes in ``UnrecognizedBrokerError``.
 * Map Kafka error code 13 to a retriable ``NetworkException`` and retain
   ``StaleLeaderEpochCodeError`` as an alias (issue #1093).
+* Map Kafka error code 90 to ``ProducerFenced`` and preserve code 47 in
+  ``InvalidProducerEpoch`` while retaining compatibility with existing
+  ``ProducerFenced`` handlers.
 
 Breaking changes:
 

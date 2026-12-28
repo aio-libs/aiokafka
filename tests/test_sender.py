@@ -300,6 +300,18 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(sender._txn_manager.producer_id, -1)
             self.assertEqual(sender._txn_manager.producer_epoch, -1)
 
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = InitProducerIdResponse_v0(
+                throttle_time_ms=300,
+                error_code=error_type.errno,
+                producer_id=17,
+                producer_epoch=1,
+            )
+            with self.assertRaises(ProducerFenced) as cm:
+                init_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
+
         # Handle unknown error
         cls = InitProducerIdResponse_v0
         resp = cls(
@@ -442,10 +454,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.partition_added.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.partition_added.assert_not_called()
 
         for error_type in [InvalidProducerIdMapping, InvalidTxnState]:
@@ -552,10 +567,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.consumer_group_added.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.consumer_group_added.assert_not_called()
 
         for error_type in [InvalidTxnState]:
@@ -681,10 +699,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.offset_committed.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.offset_committed.assert_not_called()
 
         # TransactionalIdAuthorizationFailed case
@@ -776,10 +797,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.complete_transaction.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.complete_transaction.assert_not_called()
 
         for error_type in [InvalidTxnState]:
@@ -860,21 +884,14 @@ class TestSender(KafkaIntegrationTestCase):
         batch_mock.failure.assert_not_called()
         self.assertEqual(send_handler._to_reenqueue, [])
 
-        batch_mock.reset_mock()
-
-        # Special case for InvalidProducerEpoch
-        resp = create_response(InvalidProducerEpoch)
-        send_handler.handle_response(resp)
-        batch_mock.done.assert_not_called()
-        self.assertNotEqual(batch_mock.failure.call_count, 0)
-        self.assertEqual(send_handler._to_reenqueue, [])
-
         # Check the exceptions delivered to actual message futures.
         tp = TopicPartition(self.topic, 0)
         accumulator = sender._message_accumulator
         for error_code, error_type in (
             (32767, UnrecognizedBrokerError),
             (TopicAuthorizationFailedError.errno, TopicAuthorizationFailedError),
+            (InvalidProducerEpoch.errno, InvalidProducerEpoch),
+            (ProducerFenced.errno, ProducerFenced),
         ):
             future = await accumulator.add_message(tp, None, b"value", timeout=1)
             batches, _ = accumulator.drain_by_nodes(ignore_nodes=[])
@@ -885,11 +902,19 @@ class TestSender(KafkaIntegrationTestCase):
                 topics=[(tp.topic, [(0, error_code, 0, -1)])],
             )
             send_handler.handle_response(response)
+            self.assertEqual(send_handler._to_reenqueue, [])
             with self.assertRaises(error_type) as cm:
                 await future
             self.assertEqual(cm.exception.errno, error_code)
-            if isinstance(cm.exception, client_errors.TopicAuthorizationFailedError):
+            if error_code == TopicAuthorizationFailedError.errno:
+                self.assertIsInstance(
+                    cm.exception, client_errors.TopicAuthorizationFailedError
+                )
                 self.assertEqual(cm.exception.unauthorized_topics, {tp.topic})
+            elif error_code == InvalidProducerEpoch.errno:
+                self.assertIsInstance(cm.exception, ProducerFenced)
+            elif error_code == ProducerFenced.errno:
+                self.assertIs(type(cm.exception), ProducerFenced)
             else:
                 self.assertIsInstance(cm.exception, UnknownError)
 

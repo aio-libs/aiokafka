@@ -46,6 +46,8 @@ def test_exception_for_unknown_code(code, error_type, message):
         errors.TopicAuthorizationFailedError,
         errors.GroupAuthorizationFailedError,
         errors.TransactionalIdAuthorizationFailed,
+        errors.InvalidProducerEpoch,
+        errors.ProducerFenced,
     ],
 )
 def test_exception_for_code_uses_protocol_class(error_type):

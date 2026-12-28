@@ -25,6 +25,7 @@ from aiokafka.errors import (
     TransactionalIdAuthorizationFailed,
     UnknownTopicOrPartitionError,
 )
+from aiokafka.producer import errors as producer_errors
 from aiokafka.protocol.produce import ProduceRequest
 from aiokafka.protocol.transaction import (
     AddOffsetsToTxnRequest,
@@ -458,6 +459,10 @@ class InitPIDHandler(BaseHandler):
             ConcurrentTransactions.errno,
         ):
             pass
+        elif error_code == InvalidProducerEpoch.errno:
+            raise producer_errors.InvalidProducerEpoch()
+        elif error_code == ProducerFenced.errno:
+            raise errors.exception_for_code(error_code)
         elif error_code == TransactionalIdAuthorizationFailed.errno:
             raise client_errors.TransactionalIdAuthorizationFailed(
                 txn_manager.transactional_id
@@ -528,8 +533,9 @@ class AddPartitionsToTxnHandler(BaseHandler):
                 ):
                     return self._default_backoff
                 elif error_code == InvalidProducerEpoch.errno:
-                    raise ProducerFenced()
+                    raise producer_errors.InvalidProducerEpoch()
                 elif error_code in (
+                    ProducerFenced.errno,
                     InvalidProducerIdMapping.errno,
                     InvalidTxnState.errno,
                 ):
@@ -600,8 +606,8 @@ class AddOffsetsToTxnHandler(BaseHandler):
             # We will just retry after backoff
             pass
         elif error_code == InvalidProducerEpoch.errno:
-            raise ProducerFenced()
-        elif error_code == InvalidTxnState.errno:
+            raise producer_errors.InvalidProducerEpoch()
+        elif error_code in (ProducerFenced.errno, InvalidTxnState.errno):
             raise errors.exception_for_code(error_code)
         elif error_code == TransactionalIdAuthorizationFailed.errno:
             raise client_errors.TransactionalIdAuthorizationFailed(
@@ -682,7 +688,9 @@ class TxnOffsetCommitHandler(BaseHandler):
                     # We will just retry after backoff
                     return self._default_backoff
                 elif error_code == InvalidProducerEpoch.errno:
-                    raise ProducerFenced()
+                    raise producer_errors.InvalidProducerEpoch()
+                elif error_code == ProducerFenced.errno:
+                    raise errors.exception_for_code(error_code)
                 elif error_code == TransactionalIdAuthorizationFailed.errno:
                     raise client_errors.TransactionalIdAuthorizationFailed(
                         txn_manager.transactional_id
@@ -744,8 +752,8 @@ class EndTxnHandler(BaseHandler):
             # We will just retry after backoff
             pass
         elif error_code == InvalidProducerEpoch.errno:
-            raise ProducerFenced()
-        elif error_code == InvalidTxnState.errno:
+            raise producer_errors.InvalidProducerEpoch()
+        elif error_code in (ProducerFenced.errno, InvalidTxnState.errno):
             raise errors.exception_for_code(error_code)
         else:
             error = errors.exception_for_code(error_code)
@@ -869,7 +877,7 @@ class SendProduceReqHandler(BaseHandler):
                     # timestamp.
                     batch.done(offset, timestamp, log_start_offset)
                 elif error_code == InvalidProducerEpoch.errno:
-                    batch.failure(exception=ProducerFenced())
+                    batch.failure(exception=producer_errors.InvalidProducerEpoch())
                 elif error_code == TopicAuthorizationFailedError.errno:
                     batch.failure(
                         exception=client_errors.TopicAuthorizationFailedError(topic)
