@@ -151,6 +151,17 @@ order for transactional guarantees to be realized from end-to-end, the
 consumers must be configured to read only committed messages as well. See
 :ref:`Reading Transactional Messages <transactional-consume>`.
 
+The brokers need to be set up for transactions too.
+:meth:`~.AIOKafkaProducer.start` looks up the transaction coordinator before it
+returns, and the coordinator keeps its state in the internal
+``__transaction_state`` topic. Kafka creates that topic with
+``transaction.state.log.replication.factor`` replicas, ``3`` by default, and
+the creation fails while the cluster has fewer brokers than that. The lookup is
+retried every ``retry_backoff_ms`` for as long as the coordinator stays
+unavailable, so ``start()`` waits instead of raising. On a development cluster
+with a single broker, set ``transaction.state.log.replication.factor`` and
+``transaction.state.log.min.isr`` to ``1``.
+
 The purpose of the `transactional_id` is to enable transaction recovery
 across  multiple sessions of a single producer instance. It would typically be
 derived from the shard identifier in a partitioned, stateful, application. As

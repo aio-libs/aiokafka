@@ -8,6 +8,12 @@ and produce to a different one, you would really like to do it with using
 Transactional Producer. In the example below we read from ``IN_TOPIC``,
 process data and produce the result to ``OUT_TOPIC`` in a transactional manner.
 
+A transactional producer only starts once its transaction coordinator is
+available, and a single broker cannot bring one up while
+``transaction.state.log.replication.factor`` keeps its default of ``3``. See
+:ref:`Transactional producer <transactional-producer>` for the broker options
+to override before running this example.
+
 
 .. code:: python
 

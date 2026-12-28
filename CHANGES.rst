@@ -40,6 +40,13 @@ Security:
   body. Add a strict ``receive_message_max_bytes`` limit to consumers, producers,
   and admin clients, defaulting to 100 MiB.
 
+Improved Documentation:
+
+* Document the broker side of the transactional producer: ``start()`` waits for
+  a transaction coordinator, which a single broker cannot bring up while
+  ``transaction.state.log.replication.factor`` keeps its default of ``3``
+  (issue #1091)
+
 
 0.15.0 (2026-10-28)
 ===================
