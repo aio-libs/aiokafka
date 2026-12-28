@@ -107,8 +107,9 @@ class AIOKafkaConsumer:
         retry_backoff_ms (int): Milliseconds to backoff when retrying on
             errors. Default: 100.
         auto_offset_reset (str): A policy for resetting offsets on
-            :exc:`.OffsetOutOfRangeError` errors: ``earliest`` will move to the oldest
-            available message, ``latest`` will move to the most recent, and
+            :exc:`~aiokafka.consumer.errors.OffsetOutOfRangeError` errors:
+            ``earliest`` will move to the oldest available message,
+            ``latest`` will move to the most recent, and
             ``none`` will raise an exception so you can handle this case.
             Default: ``latest``.
         enable_auto_commit (bool): If true the consumer's offset will be
