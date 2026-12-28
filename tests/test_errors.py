@@ -11,11 +11,15 @@ from aiokafka.consumer import errors as consumer_errors
 from aiokafka.consumer.fetcher import Fetcher
 from aiokafka.consumer.group_coordinator import GroupCoordinator
 from aiokafka.producer.sender import SendProduceReqHandler
-from aiokafka.protocol.admin import SaslHandShakeResponse_v0
-from aiokafka.protocol.commit import OffsetFetchResponse_v0
+from aiokafka.protocol.admin import (
+    SaslAuthenticateResponse_v0,
+    SaslHandShakeResponse_v0,
+    SaslHandShakeResponse_v1,
+)
+from aiokafka.protocol.commit import OffsetCommitResponse_v2, OffsetFetchResponse_v0
 from aiokafka.protocol.offset import OffsetResponse_v1
 from aiokafka.protocol.produce import ProduceResponse_v4
-from aiokafka.structs import TopicPartition
+from aiokafka.structs import OffsetAndMetadata, TopicPartition
 
 UNKNOWN_CODE = 32767
 
@@ -123,6 +127,72 @@ async def test_sasl_handshake_error(code, error_type):
         ),
     )
     assert conn.close.call_args.kwargs["exc"] is caught.value
+
+
+@pytest.mark.parametrize("message", [None, "", "Authentication failed"])
+async def test_sasl_authenticate_error(message):
+    conn = AIOKafkaConnection(
+        "localhost",
+        9092,
+        security_protocol="SASL_PLAINTEXT",
+        sasl_mechanism="PLAIN",
+        sasl_plain_username="user",
+        sasl_plain_password="password",
+    )
+    conn.send = mock.AsyncMock(
+        side_effect=[
+            SaslHandShakeResponse_v1(0, ["PLAIN"]),
+            SaslAuthenticateResponse_v0(UNKNOWN_CODE, message, b""),
+        ]
+    )
+    conn.close = mock.Mock()
+
+    with pytest.raises(errors.UnknownError) as caught:
+        await conn._do_sasl_handshake()
+
+    assert caught.value.errno == UNKNOWN_CODE
+    assert caught.value.args == (() if message is None else (message,))
+    assert conn.close.call_args.kwargs["exc"] is caught.value
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        errors.UnknownMemberIdError,
+        errors.IllegalGenerationError,
+        errors.RebalanceInProgressError,
+    ],
+)
+async def test_offset_commit_membership_error(error_type):
+    coordinator = mock.Mock(group_id="group", generation=12, member_id="member")
+    tp = TopicPartition("topic", 0)
+    offsets = {tp: OffsetAndMetadata(42, "")}
+
+    async def send_request(request):
+        # The coordinator state can change while the commit is in flight.
+        coordinator.generation = 13
+        coordinator.member_id = "new-member"
+        return OffsetCommitResponse_v2([("topic", [(0, error_type.errno)])])
+
+    coordinator._send_req = mock.AsyncMock(side_effect=send_request)
+
+    with pytest.raises(errors.CommitFailedError) as caught:
+        await GroupCoordinator._do_commit_offsets(coordinator, mock.Mock(), offsets)
+
+    cause = caught.value.__cause__
+    assert isinstance(cause, error_type)
+    assert cause.errno == error_type.errno
+    assert cause.args == (
+        "Offset commit failed for group 'group', member 'member', generation 12.",
+    )
+    assert not caught.value.retriable
+    assert GroupCoordinator._is_commit_retriable(coordinator, caught.value)
+    if error_type is errors.RebalanceInProgressError:
+        coordinator.request_rejoin.assert_called_once_with()
+        coordinator.reset_generation.assert_not_called()
+    else:
+        coordinator.reset_generation.assert_called_once_with()
+        coordinator.request_rejoin.assert_not_called()
 
 
 async def test_unknown_list_offsets_error():

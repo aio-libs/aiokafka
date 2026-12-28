@@ -27,6 +27,12 @@ log = logging.getLogger(__name__)
 
 UNKNOWN_OFFSET = -1
 
+_GROUP_MEMBERSHIP_ERRORS = (
+    Errors.UnknownMemberIdError,
+    Errors.IllegalGenerationError,
+    Errors.RebalanceInProgressError,
+)
+
 
 class BaseCoordinator:
     def __init__(
@@ -988,15 +994,8 @@ class GroupCoordinator(BaseCoordinator):
         return max(0, self._next_autocommit_deadline - time.monotonic())
 
     def _is_commit_retriable(self, error):
-        # Java client raises CommitFailedError which is retriable and thus
-        # masks those 3. We raise error that we got explicitly, so treat them
-        # as retriable.
-        return error.retriable or isinstance(
-            error,
-            Errors.UnknownMemberIdError
-            | Errors.IllegalGenerationError
-            | Errors.RebalanceInProgressError,
-        )
+        # Autocommit can retry after rejoining the group.
+        return error.retriable or isinstance(error, Errors.CommitFailedError)
 
     async def _maybe_do_last_autocommit(self, assignment):
         if not self._enable_auto_commit:
@@ -1016,16 +1015,6 @@ class GroupCoordinator(BaseCoordinator):
             try:
                 async with self._commit_lock:
                     await asyncio.shield(self._do_commit_offsets(assignment, offsets))
-            except (
-                Errors.UnknownMemberIdError,
-                Errors.IllegalGenerationError,
-                Errors.RebalanceInProgressError,
-            ) as exc:
-                raise Errors.CommitFailedError(
-                    "Commit cannot be completed since the group has already "
-                    "rebalanced and may have assigned the partitions "
-                    "to another member"
-                ) from exc
             except Errors.KafkaError as err:
                 if not err.retriable:
                     raise
@@ -1047,10 +1036,14 @@ class GroupCoordinator(BaseCoordinator):
                 (tp.partition, offset.offset, offset.metadata),
             )
 
+        # Keep the membership values sent in the request for error reporting,
+        # as they may change before or during response handling.
+        generation = self.generation
+        member_id = self.member_id
         request = OffsetCommitRequest(
             self.group_id,
-            self.generation,
-            self.member_id,
+            generation,
+            member_id,
             OffsetCommitRequest.DEFAULT_RETENTION_TIME,
             list(offset_data.items()),
         )
@@ -1124,20 +1117,14 @@ class GroupCoordinator(BaseCoordinator):
                     )
                     self.coordinator_dead()
                     errored[tp] = error
-                elif isinstance(
-                    error,
-                    (
-                        Errors.UnknownMemberIdError,
-                        Errors.IllegalGenerationError,
-                        Errors.RebalanceInProgressError,
-                    ),
-                ):
-                    # need to re-join group
-                    error.args = (self.group_id,)
+                elif isinstance(error, _GROUP_MEMBERSHIP_ERRORS):
+                    error = Errors.exception_for_code(
+                        error_code,
+                        f"Offset commit failed for group {self.group_id!r}, "
+                        f"member {member_id!r}, generation {generation}.",
+                    )
                     log.error(
-                        "OffsetCommit failed for group %s due to group"
-                        " error (%s), will rejoin",
-                        self.group_id,
+                        "Group membership error during offset commit, will rejoin: %s",
                         error,
                     )
                     if isinstance(error, Errors.RebalanceInProgressError):
@@ -1159,6 +1146,12 @@ class GroupCoordinator(BaseCoordinator):
 
         if errored:
             first_error, *_ = errored.values()
+            if isinstance(first_error, _GROUP_MEMBERSHIP_ERRORS):
+                raise Errors.CommitFailedError(
+                    "Commit cannot be completed since the group has already "
+                    "rebalanced and may have assigned the partitions "
+                    "to another member"
+                ) from first_error
             raise first_error
         if unauthorized_topics:
             log.error(

@@ -1289,9 +1289,9 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             coordinator._next_autocommit_deadline, now + timeout, places=1
         )
 
-        # UnknownMemberId should also retry
+        # CommitFailedError should also retry after rejoining the group.
         coordinator._next_autocommit_deadline = 0
-        mocked.side_effect = Errors.UnknownMemberIdError()
+        mocked.side_effect = Errors.CommitFailedError()
         now = loop.time()
         timeout = await coordinator._maybe_do_autocommit(assignment)
         self.assertEqual(timeout, 0.05)

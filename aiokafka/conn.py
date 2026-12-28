@@ -325,9 +325,6 @@ class AIOKafkaConnection:
                 resp = await self.send(SaslAuthenticateRequest(payload))
                 exc = Errors.exception_for_code(resp.error_code, resp.error_message)
                 if not isinstance(exc, Errors.NoError):
-                    # Preserve an explicitly null broker error message as well.
-                    if resp.error_message is None:
-                        exc.args = (None,)
                     self.close(reason=CloseReason.AUTH_FAILURE, exc=exc)
                     raise exc
                 auth_bytes = resp.sasl_auth_bytes
