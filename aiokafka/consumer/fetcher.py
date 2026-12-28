@@ -415,6 +415,9 @@ class Fetcher:
         self._preferred_read_replica: dict[TopicPartition, tuple[int, float]] = {}
         self._preferred_replica_ttl = client._metadata_max_age_ms / 1000
         self._rack_warning_logged = False
+        # (tp, node_id) -> deadline on time.monotonic() after stale-leader errors
+        self._fetch_backoff: dict[tuple[TopicPartition, int], float] = {}
+        self._metadata_update_fut = None
 
         if isolation_level == "read_uncommitted":
             self._isolation_level = READ_UNCOMMITTED
@@ -505,6 +508,8 @@ class Fetcher:
                         await cancel_and_wait(task)
                     self._pending_tasks.clear()
                     self._records.clear()
+                    self._fetch_backoff.clear()
+                    self._metadata_update_fut = None
 
                     subscription = self._subscriptions.subscription
                     if subscription is None or subscription.assignment is None:
@@ -545,8 +550,14 @@ class Fetcher:
                 # events to send new fetches as soon as possible
                 other_futs = [self._wait_consume_future, assignment.unassign_future]
                 if invalid_metadata:
+                    self._metadata_update_fut = None
                     fut = self._client.force_metadata_update()
                     other_futs.append(fut)
+                elif self._metadata_update_fut is not None:
+                    if self._metadata_update_fut.done():
+                        self._metadata_update_fut = None
+                    else:
+                        other_futs.append(self._metadata_update_fut)
 
                 done_set, _ = await asyncio.wait(
                     set(chain(self._pending_tasks, other_futs, resume_futures)),
@@ -579,6 +590,14 @@ class Fetcher:
         fetchable = collections.defaultdict(list)
         awaiting_reset = collections.defaultdict(list)
         backoff_by_nodes = collections.defaultdict(list)
+        fetch_backoffs = []
+        now = time.monotonic() if self._fetch_backoff else 0.0
+        if self._fetch_backoff:
+            self._fetch_backoff = {
+                key: deadline
+                for key, deadline in self._fetch_backoff.items()
+                if deadline > now
+            }
         resume_futures = []
         invalid_metadata = False
 
@@ -623,6 +642,17 @@ class Fetcher:
             elif tp_state.paused:
                 resume_futures.append(tp_state.resume_fut)
             else:
+                backoff_until = self._fetch_backoff.get((tp, node_id))
+                if backoff_until is not None:
+                    remaining = backoff_until - now
+                    log.debug(
+                        "Backing off fetch for partition %s on node %s for %.3fs",
+                        tp,
+                        node_id,
+                        remaining,
+                    )
+                    fetch_backoffs.append(remaining)
+                    continue
                 position = tp_state.position
                 fetchable[node_id].append((tp, position))
                 log.debug(
@@ -658,10 +688,10 @@ class Fetcher:
             )
             fetch_requests.append((node_id, req))
 
-        if backoff_by_nodes:
-            # Return min time till any node will be ready to send event
-            # (max of it's backoffs)
-            backoff = min(map(max, backoff_by_nodes.values()))
+        if backoff_by_nodes or fetch_backoffs:
+            # Return min time till any node or backed-off partition is ready
+            # (max of a node's prefetch backoffs)
+            backoff = min([*map(max, backoff_by_nodes.values()), *fetch_backoffs])
         else:
             backoff = self._fetcher_timeout
         return (
@@ -776,6 +806,7 @@ class Fetcher:
             )
             # Latch the warning so subsequent fetches skip the check above.
             self._rack_warning_logged = True
+        backoff_until = None
         for topic, partitions in response.topics:
             for partition, error_code, highwater, *part_data in partitions:
                 tp = TopicPartition(topic, partition)
@@ -876,7 +907,12 @@ class Fetcher:
                         Errors.NotLeaderForPartitionError,
                         Errors.UnknownTopicOrPartitionError,
                     ):
-                        self._client.force_metadata_update()
+                        md_fut = self._client.force_metadata_update()
+                        if self._retry_backoff > 0:
+                            self._metadata_update_fut = md_fut
+                            if backoff_until is None:
+                                backoff_until = time.monotonic() + self._retry_backoff
+                            self._fetch_backoff[(tp, node_id)] = backoff_until
                     elif error_type is Errors.OffsetOutOfRangeError:
                         if self._default_reset_strategy != OffsetResetStrategy.NONE:
                             tp_state.await_reset(self._default_reset_strategy)

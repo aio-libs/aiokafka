@@ -13,6 +13,10 @@ New features:
 
 Bugfixes:
 
+* Back off per partition on the rejecting broker for ``retry_backoff_ms``
+  after ``NotLeaderForPartitionError`` or ``UnknownTopicOrPartitionError`` in
+  fetch responses instead of immediately refetching from the same broker while
+  metadata refreshes (issue #1155).
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
 * Limit the record batches in each produce request to ``max_request_size``, as
