@@ -147,6 +147,15 @@ Errors
     :ignore-module-all:
     :members:
 
+Client and consumer exceptions with structured data subclass their corresponding
+exceptions in :mod:`aiokafka.errors` and preserve the original exception arguments.
+
+.. automodule:: aiokafka.client_errors
+    :members:
+
+.. automodule:: aiokafka.consumer.errors
+    :members:
+
 
 Structs
 ^^^^^^^

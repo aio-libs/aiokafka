@@ -5,7 +5,9 @@ from unittest import mock
 
 import pytest
 
+from aiokafka import client_errors
 from aiokafka.client import AIOKafkaClient
+from aiokafka.consumer import errors as consumer_errors
 from aiokafka.consumer.fetcher import (
     READ_COMMITTED,
     READ_UNCOMMITTED,
@@ -333,8 +335,11 @@ class TestFetcher(unittest.TestCase):
         fetch_response = FetchResponse([("test", [(0, 29, 9, raw_batch)])])
         needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
         self.assertEqual(needs_wake_up, True)
-        with self.assertRaises(TopicAuthorizationFailedError):
+        with self.assertRaises(TopicAuthorizationFailedError) as cm:
             await fetcher.next_record([])
+        assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
+        self.assertEqual(cm.exception.args, ("test",))
+        self.assertEqual(cm.exception.unauthorized_topics, {"test"})
 
         # error -> unknown
         fetch_response = FetchResponse([("test", [(0, -1, 9, raw_batch)])])
@@ -354,8 +359,11 @@ class TestFetcher(unittest.TestCase):
         fetcher._default_reset_strategy = OffsetResetStrategy.NONE
         needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
         self.assertEqual(needs_wake_up, True)
-        with self.assertRaises(OffsetOutOfRangeError):
+        with self.assertRaises(OffsetOutOfRangeError) as cm:
             await fetcher.next_record([])
+        assert isinstance(cm.exception, consumer_errors.OffsetOutOfRangeError)
+        self.assertEqual(cm.exception.args, ({tp: 4},))
+        self.assertEqual(cm.exception.offsets, {tp: 4})
 
         await fetcher.close()
 

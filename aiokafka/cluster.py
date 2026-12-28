@@ -231,8 +231,8 @@ class ClusterMetadata:
                 error_code, topic, is_internal, partitions = topic_data
             if is_internal:
                 _new_internal_topics.add(topic)
-            error_type = Errors.for_code(error_code)
-            if error_type is Errors.NoError:
+            error = Errors.exception_for_code(error_code)
+            if isinstance(error, Errors.NoError):
                 _new_partitions[topic] = {}
                 # Starting with v5, MetadataResponse contains more than 5 fields
                 for p_error, partition, leader, replicas, isr, *_ in partitions:
@@ -253,20 +253,20 @@ class ClusterMetadata:
             elif self.need_all_topic_metadata:
                 continue
 
-            elif error_type is Errors.LeaderNotAvailableError:
+            elif isinstance(error, Errors.LeaderNotAvailableError):
                 log.warning(
                     "Topic %s is not available during auto-create initialization",
                     topic,
                 )
-            elif error_type is Errors.UnknownTopicOrPartitionError:
+            elif isinstance(error, Errors.UnknownTopicOrPartitionError):
                 log.error("Topic %s not found in cluster metadata", topic)
-            elif error_type is Errors.TopicAuthorizationFailedError:
+            elif isinstance(error, Errors.TopicAuthorizationFailedError):
                 log.error("Topic %s is not authorized for this client", topic)
                 _new_unauthorized_topics.add(topic)
-            elif error_type is Errors.InvalidTopicError:
+            elif isinstance(error, Errors.InvalidTopicError):
                 log.error("'%s' is not a valid topic name", topic)
             else:
-                log.error("Error fetching metadata for topic %s: %s", topic, error_type)
+                log.error("Error fetching metadata for topic %s: %s", topic, error)
 
         with self._lock:
             self._brokers = _new_brokers

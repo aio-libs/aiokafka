@@ -6,6 +6,10 @@ import time
 
 import aiokafka.errors as Errors
 from aiokafka.client import ConnectionGroup, CoordinationType
+from aiokafka.client_errors import (
+    GroupAuthorizationFailedError,
+    TopicAuthorizationFailedError,
+)
 from aiokafka.coordinator.assignors.roundrobin import RoundRobinPartitionAssignor
 from aiokafka.coordinator.protocol import ConsumerProtocol
 from aiokafka.protocol.api import Response
@@ -561,7 +565,7 @@ class GroupCoordinator(BaseCoordinator):
                         CoordinationType.GROUP, self.group_id
                     )
                 except Errors.GroupAuthorizationFailedError as err:
-                    new_err = Errors.GroupAuthorizationFailedError(self.group_id)
+                    new_err = GroupAuthorizationFailedError(self.group_id)
                     raise new_err from err
                 except Errors.KafkaError as err:
                     log.error("Group Coordinator Request failed: %s", err)
@@ -812,15 +816,18 @@ class GroupCoordinator(BaseCoordinator):
         except Errors.KafkaError as err:
             log.error("Heartbeat send request failed: %s. Will retry.", err)
             return False
-        error_type = Errors.for_code(resp.error_code)
-        if error_type is Errors.NoError:
+        error = Errors.exception_for_code(resp.error_code)
+        if isinstance(error, Errors.NoError):
             log.debug(
                 "Received successful heartbeat response for group %s", self.group_id
             )
             return True
-        if error_type in (
-            Errors.GroupCoordinatorNotAvailableError,
-            Errors.NotCoordinatorForGroupError,
+        if isinstance(
+            error,
+            (
+                Errors.GroupCoordinatorNotAvailableError,
+                Errors.NotCoordinatorForGroupError,
+            ),
         ):
             log.warning(
                 "Heartbeat failed for group %s: coordinator (node %s)"
@@ -829,7 +836,7 @@ class GroupCoordinator(BaseCoordinator):
                 self.coordinator_id,
             )
             self.coordinator_dead()
-        elif error_type is Errors.RebalanceInProgressError:
+        elif isinstance(error, Errors.RebalanceInProgressError):
             log.warning(
                 "Heartbeat failed for group %s because it is rebalancing", self.group_id
             )
@@ -841,19 +848,19 @@ class GroupCoordinator(BaseCoordinator):
             # however, then the session timeout may expire before we
             # can rejoin.
             return True
-        elif error_type is Errors.IllegalGenerationError:
+        elif isinstance(error, Errors.IllegalGenerationError):
             log.warning(
                 "Heartbeat failed for group %s: generation id is not  current.",
                 self.group_id,
             )
             self.reset_generation()
-        elif error_type is Errors.UnknownMemberIdError:
+        elif isinstance(error, Errors.UnknownMemberIdError):
             log.warning(
                 "Heartbeat failed: local member_id was not recognized;"
                 " resetting and re-joining group"
             )
             self.reset_generation()
-        elif error_type is Errors.FencedInstanceIdError:
+        elif isinstance(error, Errors.FencedInstanceIdError):
             # See the matching case in ``perform_group_join``: we have been
             # superseded by another consumer using the same group.instance.id.
             log.error(
@@ -863,15 +870,15 @@ class GroupCoordinator(BaseCoordinator):
                 self.group_id,
                 self._group_instance_id,
             )
-            raise error_type()
-        elif error_type is Errors.GroupAuthorizationFailedError:
-            raise error_type(self.group_id)
+            raise error
+        elif isinstance(error, Errors.GroupAuthorizationFailedError):
+            raise GroupAuthorizationFailedError(self.group_id)
         else:
             err = Errors.KafkaError(
-                f"Unexpected exception in heartbeat task: {error_type()!r}"
+                f"Unexpected exception in heartbeat task: {error!r}"
             )
             log.error("Heartbeat failed: %r", err)
-            raise err
+            raise err from error
         return False
 
     def start_commit_offsets_refresh_task(self, assignment):
@@ -1062,22 +1069,25 @@ class GroupCoordinator(BaseCoordinator):
         for topic, partitions in response.topics:
             for partition, error_code in partitions:
                 tp = TopicPartition(topic, partition)
-                error_type = Errors.for_code(error_code)
+                error = Errors.exception_for_code(error_code)
                 offset = offsets[tp]
-                if error_type is Errors.NoError:
+                if isinstance(error, Errors.NoError):
                     log.debug("Committed offset %s for partition %s", offset, tp)
-                elif error_type is Errors.GroupAuthorizationFailedError:
+                elif isinstance(error, Errors.GroupAuthorizationFailedError):
                     log.error(
                         "OffsetCommit failed for group %s - %s",
                         self.group_id,
-                        error_type.__name__,
+                        type(error).__name__,
                     )
-                    errored[tp] = error_type(self.group_id)
-                elif error_type is Errors.TopicAuthorizationFailedError:
+                    errored[tp] = GroupAuthorizationFailedError(self.group_id)
+                elif isinstance(error, Errors.TopicAuthorizationFailedError):
                     unauthorized_topics.add(topic)
-                elif error_type in (
-                    Errors.OffsetMetadataTooLargeError,
-                    Errors.InvalidCommitOffsetSizeError,
+                elif isinstance(
+                    error,
+                    (
+                        Errors.OffsetMetadataTooLargeError,
+                        Errors.InvalidCommitOffsetSizeError,
+                    ),
                 ):
                     # raise the error to the user
                     log.info(
@@ -1085,46 +1095,52 @@ class GroupCoordinator(BaseCoordinator):
                         " due to %s, will retry",
                         self.group_id,
                         tp,
-                        error_type.__name__,
+                        type(error).__name__,
                     )
-                    errored[tp] = error_type()
-                elif error_type is Errors.GroupLoadInProgressError:
+                    errored[tp] = error
+                elif isinstance(error, Errors.GroupLoadInProgressError):
                     # just retry
                     log.info(
                         "OffsetCommit failed for group %s because group is"
                         " initializing (%s), will retry",
                         self.group_id,
-                        error_type.__name__,
+                        type(error).__name__,
                     )
-                    errored[tp] = error_type()
-                elif error_type in (
-                    Errors.GroupCoordinatorNotAvailableError,
-                    Errors.NotCoordinatorForGroupError,
-                    Errors.RequestTimedOutError,
+                    errored[tp] = error
+                elif isinstance(
+                    error,
+                    (
+                        Errors.GroupCoordinatorNotAvailableError,
+                        Errors.NotCoordinatorForGroupError,
+                        Errors.RequestTimedOutError,
+                    ),
                 ):
                     log.info(
                         "OffsetCommit failed for group %s due to a"
                         " coordinator error (%s), will find new coordinator"
                         " and retry",
                         self.group_id,
-                        error_type.__name__,
+                        type(error).__name__,
                     )
                     self.coordinator_dead()
-                    errored[tp] = error_type()
-                elif error_type in (
-                    Errors.UnknownMemberIdError,
-                    Errors.IllegalGenerationError,
-                    Errors.RebalanceInProgressError,
+                    errored[tp] = error
+                elif isinstance(
+                    error,
+                    (
+                        Errors.UnknownMemberIdError,
+                        Errors.IllegalGenerationError,
+                        Errors.RebalanceInProgressError,
+                    ),
                 ):
                     # need to re-join group
-                    error = error_type(self.group_id)
+                    error.args = (self.group_id,)
                     log.error(
                         "OffsetCommit failed for group %s due to group"
                         " error (%s), will rejoin",
                         self.group_id,
                         error,
                     )
-                    if error_type is Errors.RebalanceInProgressError:
+                    if isinstance(error, Errors.RebalanceInProgressError):
                         self.request_rejoin()
                     else:
                         self.reset_generation()
@@ -1137,9 +1153,9 @@ class GroupCoordinator(BaseCoordinator):
                         self.group_id,
                         tp,
                         offset,
-                        error_type.__name__,
+                        error,
                     )
-                    errored[tp] = error_type()
+                    errored[tp] = error
 
         if errored:
             first_error, *_ = errored.values()
@@ -1148,7 +1164,7 @@ class GroupCoordinator(BaseCoordinator):
             log.error(
                 "OffsetCommit failed for unauthorized topics %s", unauthorized_topics
             )
-            raise Errors.TopicAuthorizationFailedError(unauthorized_topics)
+            raise TopicAuthorizationFailedError(unauthorized_topics)
 
     async def _maybe_refresh_commit_offsets(self, assignment):
         need_update = assignment.requesting_committed()
@@ -1207,27 +1223,26 @@ class GroupCoordinator(BaseCoordinator):
         for topic, topic_partitions in response.topics:
             for partition, offset, metadata, error_code in topic_partitions:
                 tp = TopicPartition(topic, partition)
-                error_type = Errors.for_code(error_code)
-                if error_type is not Errors.NoError:
-                    error = error_type()
+                error = Errors.exception_for_code(error_code)
+                if not isinstance(error, Errors.NoError):
                     log.debug("Error fetching offset for %s: %s", tp, error)
-                    if error_type is Errors.GroupLoadInProgressError:
+                    if isinstance(error, Errors.GroupLoadInProgressError):
                         # just retry
                         raise error
-                    elif error_type is Errors.NotCoordinatorForGroupError:
+                    elif isinstance(error, Errors.NotCoordinatorForGroupError):
                         # re-discover the coordinator and retry
                         self.coordinator_dead()
                         raise error
-                    elif error_type is Errors.UnknownTopicOrPartitionError:
+                    elif isinstance(error, Errors.UnknownTopicOrPartitionError):
                         log.warning("OffsetFetchRequest -- unknown topic %s", topic)
                         continue
-                    elif error_type is Errors.GroupAuthorizationFailedError:
-                        raise error_type(self.group_id)
+                    elif isinstance(error, Errors.GroupAuthorizationFailedError):
+                        raise GroupAuthorizationFailedError(self.group_id)
                     else:
                         log.error(
                             "Unknown error fetching offsets for %s: %s", tp, error
                         )
-                        raise Errors.KafkaError(repr(error))
+                        raise Errors.KafkaError(repr(error)) from error
                 # record the position with the offset
                 # (-1 indicates no committed offset to fetch)
                 if offset == UNKNOWN_OFFSET:
@@ -1316,13 +1331,13 @@ class CoordinatorGroupRebalance:
                     # Subscription changed. Ignore response and restart group join
                     return None
 
-                error_type = Errors.for_code(response.error_code)
+                error = Errors.exception_for_code(response.error_code)
 
-                if error_type is Errors.MemberIdRequired:
+                if isinstance(error, Errors.MemberIdRequired):
                     self._coordinator.member_id = response.member_id
                     try_join = True
 
-        if error_type is Errors.NoError:
+        if isinstance(error, Errors.NoError):
             log.debug("Join group response %s", response)
             self._coordinator.member_id = response.member_id
             self._coordinator.generation = response.generation_id
@@ -1346,7 +1361,7 @@ class CoordinatorGroupRebalance:
             if assignment_bytes is None:
                 return None
             return (protocol, assignment_bytes)
-        elif error_type is Errors.GroupLoadInProgressError:
+        elif isinstance(error, Errors.GroupLoadInProgressError):
             # Backoff and retry
             log.debug(
                 "Attempt to join group %s rejected since coordinator %s"
@@ -1355,14 +1370,14 @@ class CoordinatorGroupRebalance:
                 self.coordinator_id,
             )
             await asyncio.sleep(self._retry_backoff_ms / 1000)
-        elif error_type is Errors.UnknownMemberIdError:
+        elif isinstance(error, Errors.UnknownMemberIdError):
             # reset the member id and retry immediately
             self._coordinator.reset_generation()
             log.debug(
                 "Attempt to join group %s failed due to unknown member id",
                 self.group_id,
             )
-        elif error_type is Errors.FencedInstanceIdError:
+        elif isinstance(error, Errors.FencedInstanceIdError):
             # Another consumer has claimed our group.instance.id. We have been
             # superseded and must not try to take it back -- rejoining would
             # fence the consumer that replaced us and the two would trade the
@@ -1374,36 +1389,39 @@ class CoordinatorGroupRebalance:
                 self.group_id,
                 self._coordinator._group_instance_id,
             )
-            raise error_type()
-        elif error_type in (
-            Errors.GroupCoordinatorNotAvailableError,
-            Errors.NotCoordinatorForGroupError,
+            raise error
+        elif isinstance(
+            error,
+            (
+                Errors.GroupCoordinatorNotAvailableError,
+                Errors.NotCoordinatorForGroupError,
+            ),
         ):
             # Coordinator changed we should be able to find it immediately
-            err = error_type()
             self._coordinator.coordinator_dead()
             log.debug(
                 "Attempt to join group %s failed due to obsolete "
                 "coordinator information: %s",
                 self.group_id,
-                err,
+                error,
             )
-        elif error_type in (
-            Errors.InconsistentGroupProtocolError,
-            Errors.InvalidSessionTimeoutError,
-            Errors.InvalidGroupIdError,
+        elif isinstance(
+            error,
+            (
+                Errors.InconsistentGroupProtocolError,
+                Errors.InvalidSessionTimeoutError,
+                Errors.InvalidGroupIdError,
+            ),
         ):
-            err = error_type()
-            log.error("Attempt to join group failed due to fatal error: %s", err)
-            raise err
-        elif error_type is Errors.GroupAuthorizationFailedError:
-            raise error_type(self.group_id)
+            log.error("Attempt to join group failed due to fatal error: %s", error)
+            raise error
+        elif isinstance(error, Errors.GroupAuthorizationFailedError):
+            raise GroupAuthorizationFailedError(self.group_id)
         else:
-            err = error_type()
             log.error(
-                "Unexpected error in join group '%s' response: %s", self.group_id, err
+                "Unexpected error in join group '%s' response: %s", self.group_id, error
             )
-            raise Errors.KafkaError(repr(err))
+            raise Errors.KafkaError(repr(error)) from error
         return None
 
     async def _on_join_follower(self):
@@ -1480,8 +1498,8 @@ class CoordinatorGroupRebalance:
             self._coordinator.request_rejoin()
             return None
 
-        error_type = Errors.for_code(response.error_code)
-        if error_type is Errors.NoError:
+        error = Errors.exception_for_code(response.error_code)
+        if isinstance(error, Errors.NoError):
             log.info(
                 "Successfully synced group %s with generation %s",
                 self.group_id,
@@ -1495,15 +1513,16 @@ class CoordinatorGroupRebalance:
 
         # Error case
         self._coordinator.request_rejoin()
-        if error_type is Errors.RebalanceInProgressError:
+        if isinstance(error, Errors.RebalanceInProgressError):
             log.debug(
                 "SyncGroup for group %s failed due to group rebalance", self.group_id
             )
-        elif error_type in (Errors.UnknownMemberIdError, Errors.IllegalGenerationError):
-            err = error_type()
-            log.debug("SyncGroup for group %s failed due to %s,", self.group_id, err)
+        elif isinstance(
+            error, (Errors.UnknownMemberIdError, Errors.IllegalGenerationError)
+        ):
+            log.debug("SyncGroup for group %s failed due to %s,", self.group_id, error)
             self._coordinator.reset_generation()
-        elif error_type is Errors.FencedInstanceIdError:
+        elif isinstance(error, Errors.FencedInstanceIdError):
             # See the matching case in ``perform_group_join``: we have been
             # superseded by another consumer using the same group.instance.id.
             log.error(
@@ -1513,19 +1532,20 @@ class CoordinatorGroupRebalance:
                 self.group_id,
                 self._coordinator._group_instance_id,
             )
-            raise error_type()
-        elif error_type in (
-            Errors.GroupCoordinatorNotAvailableError,
-            Errors.NotCoordinatorForGroupError,
+            raise error
+        elif isinstance(
+            error,
+            (
+                Errors.GroupCoordinatorNotAvailableError,
+                Errors.NotCoordinatorForGroupError,
+            ),
         ):
-            err = error_type()
-            log.debug("SyncGroup for group %s failed due to %s", self.group_id, err)
+            log.debug("SyncGroup for group %s failed due to %s", self.group_id, error)
             self._coordinator.coordinator_dead()
-        elif error_type is Errors.GroupAuthorizationFailedError:
-            raise error_type(self.group_id)
+        elif isinstance(error, Errors.GroupAuthorizationFailedError):
+            raise GroupAuthorizationFailedError(self.group_id)
         else:
-            err = error_type()
-            log.error("Unexpected error from SyncGroup: %s", err)
-            raise Errors.KafkaError(repr(err))
+            log.error("Unexpected error from SyncGroup: %s", error)
+            raise Errors.KafkaError(repr(error)) from error
 
         return None

@@ -266,9 +266,10 @@ class AIOKafkaConnection:
 
     async def _do_sasl_handshake(self):
         handshake_response = await self.send(SaslHandShakeRequest(self._sasl_mechanism))
-        error_type = Errors.for_code(handshake_response.error_code)
-        if error_type is not Errors.NoError:
-            error = error_type(self)
+        error = Errors.exception_for_code(handshake_response.error_code)
+        if not isinstance(error, Errors.NoError):
+            # Preserve the connection context available to existing callers.
+            error.args = (self,)
             self.close(reason=CloseReason.AUTH_FAILURE, exc=error)
             raise error
 
@@ -318,9 +319,11 @@ class AIOKafkaConnection:
             # pass error messages to clients on source of error.
             if handshake_response is not None and handshake_response.API_VERSION > 0:
                 resp = await self.send(SaslAuthenticateRequest(payload))
-                error_type = Errors.for_code(resp.error_code)
-                if error_type is not Errors.NoError:
-                    exc = error_type(resp.error_message)
+                exc = Errors.exception_for_code(resp.error_code, resp.error_message)
+                if not isinstance(exc, Errors.NoError):
+                    # Preserve an explicitly null broker error message as well.
+                    if resp.error_message is None:
+                        exc.args = (None,)
                     self.close(reason=CloseReason.AUTH_FAILURE, exc=exc)
                     raise exc
                 auth_bytes = resp.sasl_auth_bytes

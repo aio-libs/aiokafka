@@ -254,9 +254,19 @@ class NoError(BrokerResponseError):
 
 
 class UnknownError(BrokerResponseError):
+    """An unexpected server error or an unrecognized broker error code.
+
+    The instance's ``errno`` contains the original broker error code.
+    """
+
     errno = -1
     message = "UNKNOWN"
     description = "An unexpected server error."
+
+    def __repr__(self) -> str:
+        if self.errno != UnknownError.errno:
+            return f"[Error {self.errno}] {super().__repr__()}"
+        return super().__repr__()
 
 
 class OffsetOutOfRangeError(BrokerResponseError):
@@ -884,8 +894,19 @@ def _iter_subclasses(cls: _T) -> Iterable[_T]:
         yield from _iter_subclasses(subclass)
 
 
-kafka_errors = {x.errno: x for x in _iter_subclasses(BrokerResponseError)}
+# Higher-level exception subclasses inherit their protocol codes without
+# registering a separate protocol error.
+kafka_errors = {
+    cls.errno: cls
+    for cls in _iter_subclasses(BrokerResponseError)
+    if "errno" in cls.__dict__
+}
 
 
-def for_code(error_code: int) -> type[BrokerResponseError]:
-    return kafka_errors.get(error_code, UnknownError)
+def exception_for_code(
+    error_code: int, message: str | None = None
+) -> BrokerResponseError:
+    error_type = kafka_errors.get(error_code, UnknownError)
+    error = error_type() if message is None else error_type(message)
+    error.errno = error_code
+    return error

@@ -7,6 +7,8 @@ import time
 from itertools import chain
 
 import aiokafka.errors as Errors
+from aiokafka.client_errors import TopicAuthorizationFailedError
+from aiokafka.consumer.errors import NoOffsetForPartitionError, OffsetOutOfRangeError
 from aiokafka.errors import ConsumerStoppedError, KafkaTimeoutError, RecordTooLargeError
 from aiokafka.protocol.fetch import FetchRequest
 from aiokafka.protocol.offset import OffsetRequest
@@ -779,7 +781,7 @@ class Fetcher:
         for topic, partitions in response.topics:
             for partition, error_code, highwater, *part_data in partitions:
                 tp = TopicPartition(topic, partition)
-                error_type = Errors.for_code(error_code)
+                error = Errors.exception_for_code(error_code)
                 fetch_offset = fetch_offsets[tp]
                 tp_state = assignment.state_value(tp)
                 if not tp_state.has_valid_position or tp_state.position != fetch_offset:
@@ -792,7 +794,7 @@ class Fetcher:
                     )
                     continue
 
-                if error_type is Errors.NoError:
+                if isinstance(error, Errors.NoError):
                     if response.API_VERSION >= 11:
                         # part_data layout: [last_stable_offset,
                         # log_start_offset, aborted_transactions,
@@ -872,16 +874,19 @@ class Fetcher:
                     # Java consumer. The next fetch will go to the leader
                     # until the broker hints another follower.
                     self._preferred_read_replica.pop(tp, None)
-                    if error_type in (
-                        Errors.NotLeaderForPartitionError,
-                        Errors.UnknownTopicOrPartitionError,
+                    if isinstance(
+                        error,
+                        (
+                            Errors.NotLeaderForPartitionError,
+                            Errors.UnknownTopicOrPartitionError,
+                        ),
                     ):
                         self._client.force_metadata_update()
-                    elif error_type is Errors.OffsetOutOfRangeError:
+                    elif isinstance(error, Errors.OffsetOutOfRangeError):
                         if self._default_reset_strategy != OffsetResetStrategy.NONE:
                             tp_state.await_reset(self._default_reset_strategy)
                         else:
-                            err = Errors.OffsetOutOfRangeError({tp: fetch_offset})
+                            err = OffsetOutOfRangeError({tp: fetch_offset})
                             self._set_error(tp, err)
                             needs_wakeup = True
                         log.info(
@@ -890,15 +895,15 @@ class Fetcher:
                             fetch_offset,
                             tp,
                         )
-                    elif error_type is Errors.TopicAuthorizationFailedError:
+                    elif isinstance(error, Errors.TopicAuthorizationFailedError):
                         log.warning("Not authorized to read from topic %s.", tp.topic)
-                        err = Errors.TopicAuthorizationFailedError(tp.topic)
+                        err = TopicAuthorizationFailedError(tp.topic)
                         self._set_error(tp, err)
                         needs_wakeup = True
                     else:
                         log.warning(
                             "Unexpected error while fetching data: %s",
-                            error_type.__name__,
+                            error,
                         )
         return needs_wakeup
 
@@ -937,7 +942,7 @@ class Fetcher:
                 if self._default_reset_strategy != OffsetResetStrategy.NONE:
                     tp_state.await_reset(self._default_reset_strategy)
                 else:
-                    err = Errors.NoOffsetForPartitionError(tp)
+                    err = NoOffsetForPartitionError(tp)
                     self._set_error(tp, err)
                     needs_wakeup = True
                 log.debug("No committed offset found for %s", tp)
@@ -1088,8 +1093,8 @@ class Fetcher:
         for topic, part_data in response.topics:
             for part, error_code, *partition_info in part_data:
                 partition = TopicPartition(topic, part)
-                error_type = Errors.for_code(error_code)
-                if error_type is Errors.NoError:
+                error = Errors.exception_for_code(error_code)
+                if isinstance(error, Errors.NoError):
                     if response.API_VERSION == 0:
                         offsets = partition_info[0]
                         assert len(offsets) <= 1, (
@@ -1116,7 +1121,7 @@ class Fetcher:
                             timestamp,
                         )
                         res_offsets[partition] = (offset, timestamp)
-                elif error_type is Errors.UnsupportedForMessageFormatError:
+                elif isinstance(error, Errors.UnsupportedForMessageFormatError):
                     # The message format on the broker side is before 0.10.0,
                     # we will simply put None in the response.
                     log.debug(
@@ -1125,15 +1130,16 @@ class Fetcher:
                         "0.10.0",
                         partition,
                     )
-                elif error_type is Errors.NotLeaderForPartitionError:
+                elif isinstance(error, Errors.NotLeaderForPartitionError):
                     log.debug(
                         "Attempt to fetch offsets for partition %s "
                         "failed "
                         "due to obsolete leadership information, retrying.",
                         partition,
                     )
-                    raise error_type(partition)
-                elif error_type is Errors.UnknownTopicOrPartitionError:
+                    error.args = (partition,)
+                    raise error
+                elif isinstance(error, Errors.UnknownTopicOrPartitionError):
                     log.warning(
                         "Received unknown topic or partition error in "
                         "ListOffset request for partition %s. The "
@@ -1141,14 +1147,16 @@ class Fetcher:
                         "have Describe access to it.",
                         partition,
                     )
-                    raise error_type(partition)
+                    error.args = (partition,)
+                    raise error
                 else:
                     log.warning(
                         "Attempt to fetch offsets for partition %s failed due to: %s",
                         partition,
-                        error_type,
+                        error,
                     )
-                    raise error_type(partition)
+                    error.args = (partition,)
+                    raise error
         return res_offsets
 
     async def next_record(self, partitions):

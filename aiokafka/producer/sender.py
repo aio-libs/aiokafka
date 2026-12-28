@@ -3,6 +3,7 @@ import collections
 import logging
 
 import aiokafka.errors as Errors
+from aiokafka import client_errors
 from aiokafka.client import ConnectionGroup, CoordinationType
 from aiokafka.errors import (
     ConcurrentTransactions,
@@ -223,12 +224,12 @@ class Sender:
                     coordinator_type, coordinator_key
                 )
             except Errors.TransactionalIdAuthorizationFailed as err:
-                new_err = Errors.TransactionalIdAuthorizationFailed(
+                new_err = client_errors.TransactionalIdAuthorizationFailed(
                     self._txn_manager.transactional_id
                 )
                 raise new_err from err
             except Errors.GroupAuthorizationFailedError as err:
-                new_err = Errors.GroupAuthorizationFailedError(coordinator_key)
+                new_err = client_errors.GroupAuthorizationFailedError(coordinator_key)
                 raise new_err from err
             except (
                 Errors.CoordinatorNotAvailableError,
@@ -435,8 +436,8 @@ class InitPIDHandler(BaseHandler):
 
     def handle_response(self, resp):
         txn_manager = self._sender._txn_manager
-        error_type = Errors.for_code(resp.error_code)
-        if error_type is Errors.NoError:
+        error = Errors.exception_for_code(resp.error_code)
+        if isinstance(error, Errors.NoError):
             log.debug(
                 "Successfully found PID=%s EPOCH=%s for Producer %s",
                 resp.producer_id,
@@ -447,21 +448,19 @@ class InitPIDHandler(BaseHandler):
                 resp.producer_id, resp.producer_epoch
             )
             return None
-        elif (
-            error_type is CoordinatorNotAvailableError
-            or error_type is NotCoordinatorError
-        ):
+        elif isinstance(error, (CoordinatorNotAvailableError, NotCoordinatorError)):
             self._sender._coordinator_dead(CoordinationType.TRANSACTION)
-        elif (
-            error_type is CoordinatorLoadInProgressError
-            or error_type is ConcurrentTransactions
+        elif isinstance(
+            error, (CoordinatorLoadInProgressError, ConcurrentTransactions)
         ):
             pass
-        elif error_type is TransactionalIdAuthorizationFailed:
-            raise error_type(txn_manager.transactional_id)
+        elif isinstance(error, TransactionalIdAuthorizationFailed):
+            raise client_errors.TransactionalIdAuthorizationFailed(
+                txn_manager.transactional_id
+            )
         else:
-            log.error("Unexpected error during InitProducerIdRequest: %s", error_type)
-            raise error_type()
+            log.error("Unexpected error during InitProducerIdRequest: %s", error)
+            raise error
 
         return self._default_backoff
 
@@ -499,18 +498,17 @@ class AddPartitionsToTxnHandler(BaseHandler):
         for topic, partitions in resp.errors:
             for partition, error_code in partitions:
                 tp = TopicPartition(topic, partition)
-                error_type = Errors.for_code(error_code)
+                error = Errors.exception_for_code(error_code)
 
-                if error_type is Errors.NoError:
+                if isinstance(error, Errors.NoError):
                     log.debug("Added partition %s to transaction", tp)
                     txn_manager.partition_added(tp)
-                elif (
-                    error_type is CoordinatorNotAvailableError
-                    or error_type is NotCoordinatorError
+                elif isinstance(
+                    error, (CoordinatorNotAvailableError, NotCoordinatorError)
                 ):
                     self._sender._coordinator_dead(CoordinationType.TRANSACTION)
                     return self._default_backoff
-                elif error_type is ConcurrentTransactions:
+                elif isinstance(error, ConcurrentTransactions):
                     # See KAFKA-5477: There is some time between commit and
                     # actual transaction marker write, that will produce this
                     # ConcurrentTransactions. We don't want the 100ms latency
@@ -519,34 +517,33 @@ class AddPartitionsToTxnHandler(BaseHandler):
                         return BACKOFF_OVERRIDE
                     else:
                         return self._default_backoff
-                elif (
-                    error_type is CoordinatorLoadInProgressError
-                    or error_type is UnknownTopicOrPartitionError
+                elif isinstance(
+                    error,
+                    (CoordinatorLoadInProgressError, UnknownTopicOrPartitionError),
                 ):
                     return self._default_backoff
-                elif error_type is InvalidProducerEpoch:
+                elif isinstance(error, InvalidProducerEpoch):
                     raise ProducerFenced()
-                elif (
-                    error_type is InvalidProducerIdMapping
-                    or error_type is InvalidTxnState
-                ):
-                    raise error_type()
-                elif error_type is TopicAuthorizationFailedError:
+                elif isinstance(error, (InvalidProducerIdMapping, InvalidTxnState)):
+                    raise error
+                elif isinstance(error, TopicAuthorizationFailedError):
                     unauthorized_topics.add(topic)
-                elif error_type is OperationNotAttempted:
+                elif isinstance(error, OperationNotAttempted):
                     pass
-                elif error_type is TransactionalIdAuthorizationFailed:
-                    raise error_type(txn_manager.transactional_id)
+                elif isinstance(error, TransactionalIdAuthorizationFailed):
+                    raise client_errors.TransactionalIdAuthorizationFailed(
+                        txn_manager.transactional_id
+                    )
                 else:
                     log.error(
                         "Could not add partition %s due to unexpected error: %s",
                         partition,
-                        error_type,
+                        error,
                     )
-                    raise error_type()
+                    raise error
         if unauthorized_topics:
             txn_manager.error_transaction(
-                TopicAuthorizationFailedError(unauthorized_topics)
+                client_errors.TopicAuthorizationFailedError(unauthorized_topics)
             )
         return None
 
@@ -577,36 +574,34 @@ class AddOffsetsToTxnHandler(BaseHandler):
         txn_manager = self._sender._txn_manager
         group_id = self._group_id
 
-        error_type = Errors.for_code(resp.error_code)
-        if error_type is Errors.NoError:
+        error = Errors.exception_for_code(resp.error_code)
+        if isinstance(error, Errors.NoError):
             log.debug("Successfully added consumer group %s to transaction", group_id)
             txn_manager.consumer_group_added(group_id)
             return None
-        elif (
-            error_type is CoordinatorNotAvailableError
-            or error_type is NotCoordinatorError
-        ):
+        elif isinstance(error, (CoordinatorNotAvailableError, NotCoordinatorError)):
             self._sender._coordinator_dead(CoordinationType.TRANSACTION)
-        elif (
-            error_type is CoordinatorLoadInProgressError
-            or error_type is ConcurrentTransactions
+        elif isinstance(
+            error, (CoordinatorLoadInProgressError, ConcurrentTransactions)
         ):
             # We will just retry after backoff
             pass
-        elif error_type is InvalidProducerEpoch:
+        elif isinstance(error, InvalidProducerEpoch):
             raise ProducerFenced()
-        elif error_type is InvalidTxnState:
-            raise error_type()
-        elif error_type is TransactionalIdAuthorizationFailed:
-            raise error_type(txn_manager.transactional_id)
-        elif error_type is GroupAuthorizationFailedError:
-            txn_manager.error_transaction(error_type(self._group_id))
+        elif isinstance(error, InvalidTxnState):
+            raise error
+        elif isinstance(error, TransactionalIdAuthorizationFailed):
+            raise client_errors.TransactionalIdAuthorizationFailed(
+                txn_manager.transactional_id
+            )
+        elif isinstance(error, GroupAuthorizationFailedError):
+            txn_manager.error_transaction(
+                client_errors.GroupAuthorizationFailedError(self._group_id)
+            )
             return None
         else:
-            log.error(
-                "Could not add consumer group due to unexpected error: %s", error_type
-            )
-            raise error_type()
+            log.error("Could not add consumer group due to unexpected error: %s", error)
+            raise error
 
         return self._default_backoff
 
@@ -648,9 +643,9 @@ class TxnOffsetCommitHandler(BaseHandler):
         for topic, partitions in resp.errors:
             for partition, error_code in partitions:
                 tp = TopicPartition(topic, partition)
-                error_type = Errors.for_code(error_code)
+                error = Errors.exception_for_code(error_code)
 
-                if error_type is Errors.NoError:
+                if isinstance(error, Errors.NoError):
                     offset = self._offsets[tp].offset
                     log.debug(
                         "Offset %s for partition %s committed to group %s",
@@ -659,26 +654,31 @@ class TxnOffsetCommitHandler(BaseHandler):
                         group_id,
                     )
                     txn_manager.offset_committed(tp, offset, group_id)
-                elif (
-                    error_type is CoordinatorNotAvailableError
-                    or error_type is NotCoordinatorError
-                    # Copied from Java. Not sure why it's only in this case
-                    or error_type is RequestTimedOutError
+                elif isinstance(
+                    error,
+                    (
+                        CoordinatorNotAvailableError,
+                        NotCoordinatorError,
+                        # Copied from Java. Not sure why it's only in this case
+                        RequestTimedOutError,
+                    ),
                 ):
                     self._sender._coordinator_dead(CoordinationType.GROUP)
                     return self._default_backoff
-                elif (
-                    error_type is CoordinatorLoadInProgressError
-                    or error_type is UnknownTopicOrPartitionError
+                elif isinstance(
+                    error,
+                    (CoordinatorLoadInProgressError, UnknownTopicOrPartitionError),
                 ):
                     # We will just retry after backoff
                     return self._default_backoff
-                elif error_type is InvalidProducerEpoch:
+                elif isinstance(error, InvalidProducerEpoch):
                     raise ProducerFenced()
-                elif error_type is TransactionalIdAuthorizationFailed:
-                    raise error_type(txn_manager.transactional_id)
-                elif error_type is GroupAuthorizationFailedError:
-                    exc = error_type(self._group_id)
+                elif isinstance(error, TransactionalIdAuthorizationFailed):
+                    raise client_errors.TransactionalIdAuthorizationFailed(
+                        txn_manager.transactional_id
+                    )
+                elif isinstance(error, GroupAuthorizationFailedError):
+                    exc = client_errors.GroupAuthorizationFailedError(self._group_id)
                     txn_manager.error_transaction(exc)
                     return None
                 else:
@@ -686,9 +686,9 @@ class TxnOffsetCommitHandler(BaseHandler):
                         "Could not commit offset for partition %s due to "
                         "unexpected error: %s",
                         partition,
-                        error_type,
+                        error,
                     )
-                    raise error_type()
+                    raise error
 
         return None
 
@@ -716,31 +716,25 @@ class EndTxnHandler(BaseHandler):
 
     def handle_response(self, resp):
         txn_manager = self._sender._txn_manager
-        error_type = Errors.for_code(resp.error_code)
+        error = Errors.exception_for_code(resp.error_code)
 
-        if error_type is Errors.NoError:
+        if isinstance(error, Errors.NoError):
             txn_manager.complete_transaction()
             return None
-        elif (
-            error_type is CoordinatorNotAvailableError
-            or error_type is NotCoordinatorError
-        ):
+        elif isinstance(error, (CoordinatorNotAvailableError, NotCoordinatorError)):
             self._sender._coordinator_dead(CoordinationType.TRANSACTION)
-        elif (
-            error_type is CoordinatorLoadInProgressError
-            or error_type is ConcurrentTransactions
+        elif isinstance(
+            error, (CoordinatorLoadInProgressError, ConcurrentTransactions)
         ):
             # We will just retry after backoff
             pass
-        elif error_type is InvalidProducerEpoch:
+        elif isinstance(error, InvalidProducerEpoch):
             raise ProducerFenced()
-        elif error_type is InvalidTxnState:
-            raise error_type()
+        elif isinstance(error, InvalidTxnState):
+            raise error
         else:
-            log.error(
-                "Could not end transaction due to unexpected error: %s", error_type
-            )
-            raise error_type()
+            log.error("Could not end transaction due to unexpected error: %s", error)
+            raise error
 
         return self._default_backoff
 
@@ -841,14 +835,14 @@ class SendProduceReqHandler(BaseHandler):
                         global_error,
                     ) = partition_info
                 tp = TopicPartition(topic, partition)
-                error = Errors.for_code(error_code)
+                error = Errors.exception_for_code(error_code)
                 batch = self._batches.get(tp)
                 if batch is None:
                     continue
 
-                if error is Errors.NoError:
+                if isinstance(error, Errors.NoError):
                     batch.done(offset, timestamp, log_start_offset)
-                elif error is DuplicateSequenceNumber:
+                elif isinstance(error, DuplicateSequenceNumber):
                     # If we have received a duplicate sequence error,
                     # it means that the sequence number has advanced
                     # beyond the sequence of the current batch, and we
@@ -859,13 +853,13 @@ class SendProduceReqHandler(BaseHandler):
                     # the user and not return a valid offset and
                     # timestamp.
                     batch.done(offset, timestamp, log_start_offset)
-                elif not self._can_retry(error(), batch):
-                    if error is InvalidProducerEpoch:
+                elif not self._can_retry(error, batch):
+                    if isinstance(error, InvalidProducerEpoch):
                         exc = ProducerFenced()
-                    elif error is TopicAuthorizationFailedError:
-                        exc = error(topic)
+                    elif isinstance(error, TopicAuthorizationFailedError):
+                        exc = client_errors.TopicAuthorizationFailedError(topic)
                     else:
-                        exc = error()
+                        exc = error
                     batch.failure(exception=exc)
                 else:
                     log.warning(
@@ -875,7 +869,7 @@ class SendProduceReqHandler(BaseHandler):
                         global_error or error,
                     )
                     # Ok, we can retry this batch
-                    if getattr(error, "invalid_metadata", False):
+                    if error.invalid_metadata:
                         self._client.force_metadata_update()
                     self._to_reenqueue.append(batch)
 
