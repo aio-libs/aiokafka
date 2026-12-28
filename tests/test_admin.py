@@ -6,7 +6,7 @@ import pytest
 from aiokafka.admin import AIOKafkaAdminClient, NewPartitions, NewTopic, RecordsToDelete
 from aiokafka.admin.config_resource import ConfigResource, ConfigResourceType
 from aiokafka.consumer import AIOKafkaConsumer
-from aiokafka.errors import UnknownError
+from aiokafka.errors import UnrecognizedBrokerError
 from aiokafka.producer import AIOKafkaProducer
 from aiokafka.protocol.admin import DescribeGroupsResponse_v3
 from aiokafka.protocol.commit import OffsetFetchResponse_v0
@@ -21,7 +21,7 @@ async def test_list_consumer_group_offsets_partition_error():
     try:
         with (
             mock.patch.object(admin._client, "send", return_value=response),
-            pytest.raises(UnknownError) as caught,
+            pytest.raises(UnrecognizedBrokerError) as caught,
         ):
             await admin.list_consumer_group_offsets("group", group_coordinator_id=0)
         assert caught.value.errno == 32767

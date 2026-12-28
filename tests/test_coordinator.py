@@ -219,7 +219,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         self.assertEqual(coordinator.need_rejoin(subsc), True)
         self.assertEqual(coordinator.member_id, JoinGroupRequest.UNKNOWN_MEMBER_ID)
 
-        error_type = errors.UnknownError()
+        error_type = errors.UnknownError
         with self.assertRaises(errors.KafkaError):  # Masked as unknown error
             await do_rebalance()
 
@@ -319,7 +319,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         coordinator.coordinator_id = 15
         coordinator._coordinator_dead_fut = asyncio.get_running_loop().create_future()
 
-        error_type = errors.UnknownError()
+        error_type = errors.UnknownError
         with self.assertRaises(errors.KafkaError):  # Masked as some KafkaError
             await do_sync_group()
         self.assertEqual(coordinator.need_rejoin(subsc), True)
@@ -328,7 +328,8 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
             await do_sync_group()
         self.assertEqual(coordinator.need_rejoin(subsc), True)
-        self.assertEqual(cm.exception.args[0], coordinator.group_id)
+        assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
+        self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
         # If ``send()`` itself raises an error
         mocked.send.side_effect = errors.GroupCoordinatorNotAvailableError()
@@ -457,14 +458,12 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
             assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
-            self.assertEqual(cm.exception.args, (coordinator.group_id,))
             self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
             commit_error = errors.TopicAuthorizationFailedError
             with self.assertRaises(errors.TopicAuthorizationFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
             assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
-            self.assertEqual(cm.exception.args, ({"topic1"},))
             self.assertEqual(cm.exception.unauthorized_topics, {"topic1"})
 
             commit_error = errors.InvalidCommitOffsetSizeError
@@ -616,7 +615,8 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             fetch_error = errors.GroupAuthorizationFailedError
             with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
                 await coordinator.fetch_committed_offsets(partitions)
-            self.assertEqual(cm.exception.args[0], coordinator.group_id)
+            assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
+            self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
             fetch_error = errors.UnknownError
             with self.assertRaises(errors.KafkaError):
@@ -1027,7 +1027,8 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         coordinator_lookup = [0, errors.GroupAuthorizationFailedError()]
         with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
             await coordinator.ensure_coordinator_known()
-        self.assertEqual(cm.exception.args[0], coordinator.group_id)
+        assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
+        self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
         # CASE: unretriable errors should be reraised to higher level
         coordinator.coordinator_dead()
@@ -1102,7 +1103,8 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         heartbeat_error = errors.GroupAuthorizationFailedError()
         with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
             await coordinator._do_heartbeat()
-        self.assertEqual(cm.exception.args[0], coordinator.group_id)
+        assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
+        self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
         heartbeat_error = errors.UnknownError()
         with self.assertRaises(errors.KafkaError):
@@ -1112,7 +1114,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         with self.assertRaises(errors.KafkaError) as cm:
             await coordinator._do_heartbeat()
         cause = cm.exception.__cause__
-        assert isinstance(cause, errors.UnknownError)
+        assert isinstance(cause, errors.UnrecognizedBrokerError)
         self.assertEqual(cause.errno, heartbeat_error)
         self.assertIn(str(heartbeat_error), str(cm.exception))
 

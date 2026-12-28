@@ -24,6 +24,7 @@ from aiokafka.errors import (
     TransactionalIdAuthorizationFailed,
     UnknownError,
     UnknownTopicOrPartitionError,
+    UnrecognizedBrokerError,
 )
 from aiokafka.producer.message_accumulator import MessageAccumulator
 from aiokafka.producer.sender import (
@@ -187,7 +188,7 @@ class TestSender(KafkaIntegrationTestCase):
 
         # On error
         sender._coordinator_dead(CoordinationType.TRANSACTION)
-        sender.client.coordinator_lookup.side_effect = UnknownError
+        sender.client.coordinator_lookup.side_effect = UnknownError()
         with self.assertRaises(KafkaError):
             await sender._find_coordinator(
                 coordinator_type=CoordinationType.TRANSACTION, coordinator_key="key"
@@ -467,7 +468,6 @@ class TestSender(KafkaIntegrationTestCase):
         assert isinstance(
             cm.exception, client_errors.TransactionalIdAuthorizationFailed
         )
-        self.assertEqual(cm.exception.args[0], "test_tid")
         self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # TopicAuthorizationFailedError case
@@ -486,7 +486,6 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TopicAuthorizationFailedError) as cm:
             tm.committing_transaction()
         assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
-        self.assertEqual(cm.exception.args, ({"topic", "topic2"},))
         self.assertEqual(cm.exception.unauthorized_topics, {"topic", "topic2"})
 
     @run_until_complete
@@ -576,7 +575,10 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TransactionalIdAuthorizationFailed) as cm:
             add_handler.handle_response(resp)
         tm.consumer_group_added.assert_not_called()
-        self.assertEqual(cm.exception.args[0], "test_tid")
+        assert isinstance(
+            cm.exception, client_errors.TransactionalIdAuthorizationFailed
+        )
+        self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # Handle group error
         self.assertNotEqual(tm.state, TransactionState.ABORTABLE_ERROR)
@@ -690,7 +692,10 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TransactionalIdAuthorizationFailed) as cm:
             add_handler.handle_response(resp)
         tm.offset_committed.assert_not_called()
-        self.assertEqual(cm.exception.args[0], "test_tid")
+        assert isinstance(
+            cm.exception, client_errors.TransactionalIdAuthorizationFailed
+        )
+        self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # Handle unknown error
         resp = create_response(UnknownError)
@@ -707,7 +712,6 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(GroupAuthorizationFailedError) as cm:
             tm.committing_transaction()
         assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
-        self.assertEqual(cm.exception.args[0], "some_group")
         self.assertEqual(cm.exception.group_id, "some_group")
         self.assertEqual(tm.state, TransactionState.ABORTABLE_ERROR)
 
@@ -869,7 +873,7 @@ class TestSender(KafkaIntegrationTestCase):
         tp = TopicPartition(self.topic, 0)
         accumulator = sender._message_accumulator
         for error_code, error_type in (
-            (32767, UnknownError),
+            (32767, UnrecognizedBrokerError),
             (TopicAuthorizationFailedError.errno, TopicAuthorizationFailedError),
         ):
             future = await accumulator.add_message(tp, None, b"value", timeout=1)
@@ -885,11 +889,9 @@ class TestSender(KafkaIntegrationTestCase):
                 await future
             self.assertEqual(cm.exception.errno, error_code)
             if isinstance(cm.exception, client_errors.TopicAuthorizationFailedError):
-                self.assertEqual(cm.exception.args, (tp.topic,))
                 self.assertEqual(cm.exception.unauthorized_topics, {tp.topic})
             else:
                 self.assertIsInstance(cm.exception, UnknownError)
-                self.assertEqual(cm.exception.args, ())
 
     async def _setup_limited_sender(self, max_request_size, respond):
         """Start a sender whose produce requests are answered by

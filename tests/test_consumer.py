@@ -1876,7 +1876,7 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         self.add_cleanup(consumer.stop)
 
         with mock.patch.object(consumer._coordinator, "_do_heartbeat") as m:
-            m.side_effect = UnknownError
+            m.side_effect = UnknownError()
 
             consumer.subscribe([self.topic])  # Force join error
             with self.assertRaises(KafkaError):
@@ -1900,7 +1900,7 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         self.add_cleanup(consumer.stop)
 
         with mock.patch.object(consumer._coordinator, "_do_fetch_commit_offsets") as m:
-            m.side_effect = UnknownError
+            m.side_effect = UnknownError()
 
             consumer.subscribe([self.topic])  # Force join error
             subscription = consumer._subscription.subscription

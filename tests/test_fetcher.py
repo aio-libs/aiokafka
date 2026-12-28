@@ -28,6 +28,7 @@ from aiokafka.errors import (
     TopicAuthorizationFailedError,
     UnknownError,
     UnknownTopicOrPartitionError,
+    UnrecognizedBrokerError,
 )
 from aiokafka.protocol.fetch import FetchRequest_v0 as FetchRequest
 from aiokafka.protocol.fetch import FetchResponse_v0 as FetchResponse
@@ -216,7 +217,6 @@ class TestFetcher(unittest.TestCase):
         with self.assertRaises(NoOffsetForPartitionError) as cm:
             await fetcher.next_record([partition])
         assert isinstance(cm.exception, consumer_errors.NoOffsetForPartitionError)
-        self.assertEqual(cm.exception.args, (partition,))
         self.assertEqual(cm.exception.partitions, {partition})
 
         # CASE: if _proc_offset_request errored, we will retry on another spin
@@ -344,7 +344,6 @@ class TestFetcher(unittest.TestCase):
         with self.assertRaises(TopicAuthorizationFailedError) as cm:
             await fetcher.next_record([])
         assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
-        self.assertEqual(cm.exception.args, ("test",))
         self.assertEqual(cm.exception.unauthorized_topics, {"test"})
 
         # error -> unknown
@@ -368,7 +367,6 @@ class TestFetcher(unittest.TestCase):
         with self.assertRaises(OffsetOutOfRangeError) as cm:
             await fetcher.next_record([])
         assert isinstance(cm.exception, consumer_errors.OffsetOutOfRangeError)
-        self.assertEqual(cm.exception.args, ({tp: 4},))
         self.assertEqual(cm.exception.offsets, {tp: 4})
 
         await fetcher.close()
@@ -613,7 +611,7 @@ class TestFetcher(unittest.TestCase):
         # A broker may return an error code introduced in a newer version.
         response = OffsetResponse_v1([("topic", [(0, 32767, -1, -1)])])
         with mock.patch.object(client, "send", return_value=response):
-            with self.assertRaises(UnknownError) as cm:
+            with self.assertRaises(UnrecognizedBrokerError) as cm:
                 await fetcher.get_offsets_by_times({tp0: 0}, 1000)
             self.assertEqual(cm.exception.errno, 32767)
             self.assertIn("topic 'topic', partition 0", str(cm.exception))

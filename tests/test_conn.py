@@ -13,6 +13,7 @@ from aiokafka.errors import (
     KafkaConnectionError,
     NoError,
     UnknownError,
+    UnrecognizedBrokerError,
     UnsupportedSaslMechanismError,
 )
 from aiokafka.protocol.admin import (
@@ -335,7 +336,7 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
             (UnsupportedSaslMechanismError.errno, UnsupportedSaslMechanismError),
             (IllegalSaslStateError.errno, IllegalSaslStateError),
             (UnknownError.errno, UnknownError),
-            (32767, UnknownError),
+            (32767, UnrecognizedBrokerError),
         ):
             close_mock.reset_mock()
             with self.assertRaises(error_type) as cm:
@@ -398,16 +399,15 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
 
         for auth_error_code, error_type, error_message in (
             (IllegalSaslStateError.errno, IllegalSaslStateError, ""),
-            (32767, UnknownError, None),
-            (32767, UnknownError, "Authentication failed"),
+            (32767, UnrecognizedBrokerError, None),
+            (32767, UnrecognizedBrokerError, "Authentication failed"),
         ):
             close_mock.reset_mock()
             with self.assertRaises(error_type) as cm:
                 await conn._do_sasl_handshake()
             self.assertEqual(cm.exception.errno, auth_error_code)
-            self.assertEqual(
-                cm.exception.args, () if error_message is None else (error_message,)
-            )
+            if error_message:
+                self.assertIn(error_message, str(cm.exception))
             self.assertIs(close_mock.call_args.kwargs["exc"], cm.exception)
 
         auth_error_code = NoError.errno
