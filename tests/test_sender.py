@@ -1,6 +1,7 @@
 import asyncio
 from unittest import mock
 
+from aiokafka import client_errors
 from aiokafka.client import AIOKafkaClient, ConnectionGroup, CoordinationType
 from aiokafka.errors import (
     ConcurrentTransactions,
@@ -463,7 +464,11 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TransactionalIdAuthorizationFailed) as cm:
             add_handler.handle_response(resp)
         tm.partition_added.assert_not_called()
+        assert isinstance(
+            cm.exception, client_errors.TransactionalIdAuthorizationFailed
+        )
         self.assertEqual(cm.exception.args[0], "test_tid")
+        self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # TopicAuthorizationFailedError case
         resp = create_response(OperationNotAttempted)
@@ -478,6 +483,11 @@ class TestSender(KafkaIntegrationTestCase):
         self.assertIsNone(backoff)
         tm.partition_added.assert_not_called()
         self.assertEqual(tm.state, TransactionState.ABORTABLE_ERROR)
+        with self.assertRaises(TopicAuthorizationFailedError) as cm:
+            tm.committing_transaction()
+        assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
+        self.assertEqual(cm.exception.args, ({"topic", "topic2"},))
+        self.assertEqual(cm.exception.unauthorized_topics, {"topic", "topic2"})
 
     @run_until_complete
     async def test_sender__do_add_offsets_to_txn_create(self):
@@ -696,7 +706,9 @@ class TestSender(KafkaIntegrationTestCase):
         tm.offset_committed.assert_not_called()
         with self.assertRaises(GroupAuthorizationFailedError) as cm:
             tm.committing_transaction()
+        assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
         self.assertEqual(cm.exception.args[0], "some_group")
+        self.assertEqual(cm.exception.group_id, "some_group")
         self.assertEqual(tm.state, TransactionState.ABORTABLE_ERROR)
 
     @run_until_complete
@@ -852,6 +864,32 @@ class TestSender(KafkaIntegrationTestCase):
         batch_mock.done.assert_not_called()
         self.assertNotEqual(batch_mock.failure.call_count, 0)
         self.assertEqual(send_handler._to_reenqueue, [])
+
+        # Check the exceptions delivered to actual message futures.
+        tp = TopicPartition(self.topic, 0)
+        accumulator = sender._message_accumulator
+        for error_code, error_type in (
+            (32767, UnknownError),
+            (TopicAuthorizationFailedError.errno, TopicAuthorizationFailedError),
+        ):
+            future = await accumulator.add_message(tp, None, b"value", timeout=1)
+            batches, _ = accumulator.drain_by_nodes(ignore_nodes=[])
+            (node_batches,) = batches.values()
+            send_handler = SendProduceReqHandler(sender, node_batches)
+            response = ProduceResponse_v4(
+                throttle_time_ms=300,
+                topics=[(tp.topic, [(0, error_code, 0, -1)])],
+            )
+            send_handler.handle_response(response)
+            with self.assertRaises(error_type) as cm:
+                await future
+            self.assertEqual(cm.exception.errno, error_code)
+            if isinstance(cm.exception, client_errors.TopicAuthorizationFailedError):
+                self.assertEqual(cm.exception.args, (tp.topic,))
+                self.assertEqual(cm.exception.unauthorized_topics, {tp.topic})
+            else:
+                self.assertIsInstance(cm.exception, UnknownError)
+                self.assertEqual(cm.exception.args, ())
 
     async def _setup_limited_sender(self, max_request_size, respond):
         """Start a sender whose produce requests are answered by

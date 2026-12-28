@@ -21,6 +21,7 @@ from aiokafka.consumer.fetcher import (
 from aiokafka.consumer.subscription_state import SubscriptionState
 from aiokafka.errors import (
     KafkaTimeoutError,
+    NoOffsetForPartitionError,
     NotLeaderForPartitionError,
     OffsetOutOfRangeError,
     TopicAuthorizationFailedError,
@@ -211,7 +212,11 @@ class TestFetcher(unittest.TestCase):
         self.assertTrue(needs_wakeup)
         self.assertIsNone(tp_state._position)
         self.assertIsInstance(fetcher._records[partition], FetchError)
-        fetcher._records.clear()
+        with self.assertRaises(NoOffsetForPartitionError) as cm:
+            await fetcher.next_record([partition])
+        assert isinstance(cm.exception, consumer_errors.NoOffsetForPartitionError)
+        self.assertEqual(cm.exception.args, (partition,))
+        self.assertEqual(cm.exception.partitions, {partition})
 
         # CASE: if _proc_offset_request errored, we will retry on another spin
         fetcher._proc_offset_request.side_effect = UnknownError()
@@ -595,6 +600,14 @@ class TestFetcher(unittest.TestCase):
                 await fetcher._proc_offset_request(0, {"topic": (0, 1000)})
             if cm is not None:
                 self.assertIn("Received unknown topic or partition error", cm.output[0])
+
+        # A broker may return an error code introduced in a newer version.
+        response = OffsetResponse_v1([("topic", [(0, 32767, -1, -1)])])
+        with mock.patch.object(client, "send", return_value=response):
+            with self.assertRaises(UnknownError) as cm:
+                await fetcher.get_offsets_by_times({tp0: 0}, 1000)
+            self.assertEqual(cm.exception.errno, 32767)
+            self.assertEqual(cm.exception.args, (tp0,))
 
     @run_until_complete
     async def test_solitary_abort_marker(self):

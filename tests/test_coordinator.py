@@ -4,7 +4,7 @@ import re
 from unittest import mock
 
 import aiokafka.errors as Errors
-from aiokafka import ConsumerRebalanceListener
+from aiokafka import ConsumerRebalanceListener, client_errors
 from aiokafka.client import AIOKafkaClient
 from aiokafka.consumer.group_coordinator import (
     CoordinatorGroupRebalance,
@@ -424,6 +424,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             client,
             subscription,
             group_id="test-offsets-group",
+            enable_auto_commit=False,
         )
 
         await subscription.wait_for_assignment()
@@ -442,6 +443,10 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
                         error_code = commit_error.pop(0).errno
                     else:
                         error_code = commit_error.errno
+                    if error_code == Errors.IllegalGenerationError.errno:
+                        # Membership can change while the commit is in flight.
+                        coordinator.generation += 1
+                        coordinator.member_id = "new-member"
                     resp_topics = [("topic1", [(0, error_code)])]
                     return OffsetCommitResponse_v2(resp_topics)
                 return await _orig_send_req(request)
@@ -450,12 +455,18 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
             # Not retriable errors are propagated
             commit_error = Errors.GroupAuthorizationFailedError
-            with self.assertRaises(Errors.GroupAuthorizationFailedError):
+            with self.assertRaises(Errors.GroupAuthorizationFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
+            assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
+            self.assertEqual(cm.exception.args, (coordinator.group_id,))
+            self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
             commit_error = Errors.TopicAuthorizationFailedError
-            with self.assertRaises(Errors.TopicAuthorizationFailedError):
+            with self.assertRaises(Errors.TopicAuthorizationFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
+            assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
+            self.assertEqual(cm.exception.args, ({"topic1"},))
+            self.assertEqual(cm.exception.unauthorized_topics, {"topic1"})
 
             commit_error = Errors.InvalidCommitOffsetSizeError
             with self.assertRaises(Errors.InvalidCommitOffsetSizeError):
@@ -475,26 +486,38 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
             # If rebalance is needed we can't commit offset
             commit_error = Errors.RebalanceInProgressError
-            with self.assertRaises(Errors.CommitFailedError):
+            with self.assertRaises(Errors.CommitFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
+            self.assertIsInstance(cm.exception.__cause__, commit_error)
             self.assertTrue(coordinator.need_rejoin(subscription.subscription))
             self.assertNotEqual(coordinator.member_id, UNKNOWN_MEMBER_ID)
             await subscription.wait_for_assignment()
             assignment = subscription.subscription.assignment
 
-            commit_error = Errors.UnknownMemberIdError
-            was_member_id = coordinator.member_id
-            with self.assertRaises(Errors.CommitFailedError):
-                await coordinator.commit_offsets(assignment, offsets)
-            self.assertTrue(coordinator.need_rejoin(subscription.subscription))
-            self.assertEqual(coordinator.member_id, UNKNOWN_MEMBER_ID)
-            # NOTE: Reconnecting with unknown ID will force a
-            # session_timeout_ms wait on broker, so we leave group to avoid
-            # that. Hack for test purposes)
-            request = LeaveGroupRequest(coordinator.group_id, was_member_id)
-            await coordinator._send_req(request)
-            await subscription.wait_for_assignment()
-            assignment = subscription.subscription.assignment
+            for commit_error, commit_method in (
+                (Errors.UnknownMemberIdError, coordinator.commit_offsets),
+                (Errors.IllegalGenerationError, coordinator._do_commit_offsets),
+            ):
+                was_member_id = coordinator.member_id
+                was_generation = coordinator.generation
+                with self.assertRaises(Errors.CommitFailedError) as cm:
+                    await commit_method(assignment, offsets)
+                cause = cm.exception.__cause__
+                assert isinstance(cause, commit_error)
+                message = str(cause)
+                self.assertIn(f"group {coordinator.group_id!r}", message)
+                self.assertIn(f"member {was_member_id!r}", message)
+                self.assertIn(f"generation {was_generation}", message)
+                self.assertTrue(coordinator.need_rejoin(subscription.subscription))
+                self.assertEqual(coordinator.member_id, UNKNOWN_MEMBER_ID)
+                # NOTE: Reconnecting with unknown ID will force a
+                # session_timeout_ms wait on broker, so we leave group to avoid
+                # that. Hack for test purposes)
+                request = LeaveGroupRequest(coordinator.group_id, was_member_id)
+                assignment_waiter = subscription.wait_for_assignment()
+                await coordinator._send_req(request)
+                await assignment_waiter
+                assignment = subscription.subscription.assignment
 
             # Coordinator errors should be retried after it was found again
             commit_error = [Errors.GroupCoordinatorNotAvailableError, Errors.NoError]
@@ -1040,6 +1063,8 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             if request.API_KEY == HeartbeatRequest.API_KEY:
                 if isinstance(heartbeat_error, list):
                     error_code = heartbeat_error.pop(0).errno
+                elif isinstance(heartbeat_error, int):
+                    error_code = heartbeat_error
                 else:
                     error_code = heartbeat_error.errno
                 return HeartbeatResponse_v0(error_code)
@@ -1083,6 +1108,14 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         heartbeat_error = Errors.UnknownError()
         with self.assertRaises(Errors.KafkaError):
             await coordinator._do_heartbeat()
+
+        heartbeat_error = 32767
+        with self.assertRaises(Errors.KafkaError) as cm:
+            await coordinator._do_heartbeat()
+        cause = cm.exception.__cause__
+        assert isinstance(cause, Errors.UnknownError)
+        self.assertEqual(cause.errno, heartbeat_error)
+        self.assertIn(str(heartbeat_error), str(cm.exception))
 
         heartbeat_error = None
         send_req_error = Errors.RequestTimedOutError()
