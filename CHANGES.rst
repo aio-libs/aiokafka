@@ -10,6 +10,7 @@ New features:
 * Introduce ``ProducerListener`` in ``aiokafka.listeners`` and allow multiple
   producer event listeners through ``listeners=[...]``. Preserve batch callback
   arguments and synchronous delivery (pr #1213 by @Gleb-Shipilov).
+* Expose structured data on authorization and consumer offset exceptions.
 
 Bugfixes:
 
@@ -30,6 +31,9 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Preserve unrecognized broker error codes in ``UnrecognizedBrokerError``.
+* Map Kafka error code 13 to a retriable ``NetworkException`` and retain
+  ``StaleLeaderEpochCodeError`` as an alias (issue #1093).
 
 Breaking changes:
 
