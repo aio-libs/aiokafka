@@ -156,7 +156,7 @@ class ConsumerRecord(Generic[KT, VT]):
     serialized_value_size: int
     "The size of the serialized, uncompressed value in bytes."
 
-    headers: Sequence[tuple[str, bytes]]
+    headers: Sequence[tuple[str, bytes | None]]
     "The headers"
 
 
