@@ -1,0 +1,1 @@
+Handle Kafka error code 13 as a retriable network exception and preserve the old StaleLeaderEpochCodeError name as an alias.
