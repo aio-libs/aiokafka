@@ -94,16 +94,34 @@ def test_structured_group_and_transaction_authorization_errors():
         assert copy.copy(error).args == error.args
 
 
-async def test_unknown_sasl_handshake_error():
-    conn = AIOKafkaConnection("localhost", 9092, sasl_mechanism="PLAIN")
-    conn.send = mock.AsyncMock(return_value=SaslHandShakeResponse_v0(UNKNOWN_CODE, []))
+@pytest.mark.parametrize(
+    ("code", "error_type"),
+    [
+        (UNKNOWN_CODE, errors.UnknownError),
+        (33, errors.UnsupportedSaslMechanismError),
+        (34, errors.IllegalSaslStateError),
+    ],
+)
+async def test_sasl_handshake_error(code, error_type):
+    conn = AIOKafkaConnection(
+        "localhost", 9092, security_protocol="SASL_PLAINTEXT", sasl_mechanism="PLAIN"
+    )
+    conn.send = mock.AsyncMock(
+        return_value=SaslHandShakeResponse_v0(code, ["GSSAPI", "SCRAM-SHA-256"])
+    )
     conn.close = mock.Mock()
 
-    with pytest.raises(errors.UnknownError) as caught:
+    with pytest.raises(error_type) as caught:
         await conn._do_sasl_handshake()
 
-    assert caught.value.errno == UNKNOWN_CODE
-    assert caught.value.args == (conn,)
+    assert caught.value.errno == code
+    assert caught.value.args == (
+        (
+            "SASL handshake failed with broker localhost:9092 using security protocol "
+            "SASL_PLAINTEXT, client mechanism 'PLAIN', "
+            "enabled mechanisms are ['GSSAPI', 'SCRAM-SHA-256']"
+        ),
+    )
     assert conn.close.call_args.kwargs["exc"] is caught.value
 
 

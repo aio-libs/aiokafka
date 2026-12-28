@@ -266,10 +266,14 @@ class AIOKafkaConnection:
 
     async def _do_sasl_handshake(self):
         handshake_response = await self.send(SaslHandShakeRequest(self._sasl_mechanism))
-        error = Errors.exception_for_code(handshake_response.error_code)
-        if not isinstance(error, Errors.NoError):
-            # Preserve the connection context available to existing callers.
-            error.args = (self,)
+        if handshake_response.error_code != Errors.NoError.errno:
+            error = Errors.exception_for_code(
+                handshake_response.error_code,
+                f"SASL handshake failed with broker {self.host}:{self.port} "
+                f"using security protocol {self._security_protocol}, "
+                f"client mechanism {self._sasl_mechanism!r}, "
+                f"enabled mechanisms are {handshake_response.enabled_mechanisms}",
+            )
             self.close(reason=CloseReason.AUTH_FAILURE, exc=error)
             raise error
 
