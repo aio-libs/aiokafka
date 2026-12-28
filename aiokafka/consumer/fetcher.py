@@ -1,5 +1,6 @@
 import asyncio
 import collections
+import contextlib
 import logging
 import random
 import time
@@ -499,7 +500,7 @@ class Fetcher:
 
             while True:
                 # If we lose assignment we just cancel all current tasks,
-                # wait for new assignment and restart the loop
+                # then wait for a new assignment.
                 if assignment is None or not assignment.active:
                     for task in self._pending_tasks:
                         await cancel_and_wait(task)
@@ -507,15 +508,14 @@ class Fetcher:
                     self._records.clear()
 
                     subscription = self._subscriptions.subscription
-                    if subscription is None or subscription.assignment is None:
-                        try:
-                            waiter = self._subscriptions.wait_for_assignment()
-                            await waiter
-                        except Errors.KafkaError:
-                            # Critical coordination waiters will be passed
-                            # to user, but fetcher can just ignore those
-                            continue
-                    assignment = self._subscriptions.subscription.assignment
+                    while subscription is None or subscription.assignment is None:
+                        # Critical coordination errors are passed to the user,
+                        # but the fetcher can ignore them.
+                        with contextlib.suppress(Errors.KafkaError):
+                            await self._subscriptions.wait_for_assignment()
+                        # The subscription may have changed before we resumed.
+                        subscription = self._subscriptions.subscription
+                    assignment = subscription.assignment
                 assert assignment is not None and assignment.active
 
                 # Reset consuming signal future.

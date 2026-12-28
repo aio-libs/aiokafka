@@ -65,6 +65,34 @@ def test_fetch_result_and_error(loop):
     assert repr(error) == "<FetchError error=OffsetOutOfRangeError({})>"
 
 
+@pytest.mark.parametrize("resubscribe", [False, True])
+async def test_fetcher_assignment_lost_before_resuming(resubscribe):
+    async with contextlib.AsyncExitStack() as stack:
+        client = AIOKafkaClient(bootstrap_servers=[])
+        stack.push_async_callback(client.close)
+        subscriptions = SubscriptionState()
+        fetcher = Fetcher(client, subscriptions)
+        stack.push_async_callback(fetcher.close)
+
+        subscriptions.subscribe({"topic"})
+        await asyncio.sleep(0)  # Let the fetcher wait for assignment.
+
+        # Wake the fetcher, but invalidate the assignment before it resumes.
+        subscriptions.assign_from_subscribed(set())
+        subscriptions.unsubscribe()
+        if resubscribe:
+            subscriptions.subscribe({"topic"})
+        await asyncio.sleep(0)
+        assert not fetcher.error_future.done()
+
+        if not resubscribe:
+            subscriptions.subscribe({"topic"})
+        subscriptions.assign_from_subscribed(set())
+        await asyncio.sleep(0)
+        assert fetcher._wait_consume_future is not None
+        assert not fetcher.error_future.done()
+
+
 @pytest.mark.usefixtures("setup_test_class_serverless")
 class TestFetcher(unittest.TestCase):
     def setUp(self):
