@@ -1,5 +1,6 @@
 /*
  * Copied from `librdkafka` project with minor modifications:
+ *  * Made software word loads independent of host byte order
  *  * Removed unit tests
  *  * Removed RD specific prefixes and includes
  * 
@@ -98,8 +99,7 @@ static void crc32c_init_sw(void)
 }
 
 /* Table-driven software version as a fall-back.  This is about 15 times slower
-   than using the hardware instructions.  This assumes little-endian integers,
-   as is the case on Intel processors that the assembler code here is for. */
+   than using the hardware instructions. */
 static uint32_t crc32c_sw(uint32_t crci, const void *buf, size_t len)
 {
     const unsigned char *next = buf;
@@ -111,7 +111,11 @@ static uint32_t crc32c_sw(uint32_t crci, const void *buf, size_t len)
         len--;
     }
     while (len >= 8) {
-        crc ^= *(uint64_t *)next;
+        /* The tables consume the first input byte in the low bits. */
+        crc ^= (uint64_t)next[0]       | (uint64_t)next[1] << 8  |
+               (uint64_t)next[2] << 16 | (uint64_t)next[3] << 24 |
+               (uint64_t)next[4] << 32 | (uint64_t)next[5] << 40 |
+               (uint64_t)next[6] << 48 | (uint64_t)next[7] << 56;
         crc = crc32c_table[7][crc & 0xff] ^
               crc32c_table[6][(crc >> 8) & 0xff] ^
               crc32c_table[5][(crc >> 16) & 0xff] ^
