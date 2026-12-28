@@ -6,7 +6,7 @@ import time
 
 from aiokafka import errors
 from aiokafka.client import ConnectionGroup, CoordinationType
-from aiokafka.client_errors import (
+from aiokafka.client.errors import (
     GroupAuthorizationFailedError,
     TopicAuthorizationFailedError,
 )

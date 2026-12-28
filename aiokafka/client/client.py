@@ -6,7 +6,7 @@ import warnings
 from enum import IntEnum
 
 from aiokafka import __version__, errors
-from aiokafka.client_errors import TopicAuthorizationFailedError
+from aiokafka.client.errors import TopicAuthorizationFailedError
 from aiokafka.cluster import ClusterMetadata
 from aiokafka.conn import (
     DEFAULT_RECEIVE_MESSAGE_MAX_BYTES,
@@ -27,9 +27,6 @@ from aiokafka.protocol.coordination import FindCoordinatorRequest
 from aiokafka.protocol.metadata import MetadataRequest
 from aiokafka.protocol.produce import ProduceRequest
 from aiokafka.util import cancel_and_wait
-
-__all__ = ["AIOKafkaClient"]
-
 
 log = logging.getLogger("aiokafka")
 

@@ -150,7 +150,7 @@ Errors
 Client and consumer exceptions with structured data subclass their corresponding
 exceptions in :mod:`aiokafka.errors` and preserve the original exception arguments.
 
-.. automodule:: aiokafka.client_errors
+.. automodule:: aiokafka.client.errors
     :members:
 
 .. automodule:: aiokafka.consumer.errors

@@ -3,8 +3,9 @@ import contextlib
 import re
 from unittest import mock
 
-from aiokafka import ConsumerRebalanceListener, client_errors, errors
+from aiokafka import ConsumerRebalanceListener, errors
 from aiokafka.client import AIOKafkaClient
+from aiokafka.client import errors as client_errors
 from aiokafka.consumer.group_coordinator import (
     CoordinatorGroupRebalance,
     GroupCoordinator,

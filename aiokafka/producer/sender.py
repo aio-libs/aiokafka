@@ -2,8 +2,9 @@ import asyncio
 import collections
 import logging
 
-from aiokafka import client_errors, errors
+from aiokafka import errors
 from aiokafka.client import ConnectionGroup, CoordinationType
+from aiokafka.client import errors as client_errors
 from aiokafka.errors import (
     ConcurrentTransactions,
     CoordinatorLoadInProgressError,

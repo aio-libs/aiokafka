@@ -7,7 +7,7 @@ import time
 from itertools import chain
 
 from aiokafka import errors
-from aiokafka.client_errors import TopicAuthorizationFailedError
+from aiokafka.client.errors import TopicAuthorizationFailedError
 from aiokafka.consumer.errors import NoOffsetForPartitionError, OffsetOutOfRangeError
 from aiokafka.errors import ConsumerStoppedError, KafkaTimeoutError, RecordTooLargeError
 from aiokafka.protocol.fetch import FetchRequest

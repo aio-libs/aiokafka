@@ -1,8 +1,8 @@
 import asyncio
 from unittest import mock
 
-from aiokafka import client_errors
 from aiokafka.client import AIOKafkaClient, ConnectionGroup, CoordinationType
+from aiokafka.client import errors as client_errors
 from aiokafka.errors import (
     ConcurrentTransactions,
     CoordinatorLoadInProgressError,

@@ -5,8 +5,8 @@ from unittest import mock
 
 import pytest
 
-from aiokafka import client_errors
 from aiokafka.client import AIOKafkaClient
+from aiokafka.client import errors as client_errors
 from aiokafka.consumer import errors as consumer_errors
 from aiokafka.consumer.fetcher import (
     READ_COMMITTED,
