@@ -2,8 +2,7 @@ import asyncio
 import collections
 import logging
 
-import aiokafka.errors as Errors
-from aiokafka import client_errors
+from aiokafka import client_errors, errors
 from aiokafka.client import ConnectionGroup, CoordinationType
 from aiokafka.errors import (
     ConcurrentTransactions,
@@ -223,23 +222,23 @@ class Sender:
                 coordinator_id = await self.client.coordinator_lookup(
                     coordinator_type, coordinator_key
                 )
-            except Errors.TransactionalIdAuthorizationFailed as err:
+            except errors.TransactionalIdAuthorizationFailed as err:
                 new_err = client_errors.TransactionalIdAuthorizationFailed(
                     self._txn_manager.transactional_id
                 )
                 raise new_err from err
-            except Errors.GroupAuthorizationFailedError as err:
+            except errors.GroupAuthorizationFailedError as err:
                 new_err = client_errors.GroupAuthorizationFailedError(coordinator_key)
                 raise new_err from err
             except (
-                Errors.CoordinatorNotAvailableError,
-                Errors.NodeNotReadyError,
-                Errors.RequestTimedOutError,
+                errors.CoordinatorNotAvailableError,
+                errors.NodeNotReadyError,
+                errors.RequestTimedOutError,
             ):
                 await self.client.force_metadata_update()
                 await asyncio.sleep(self._retry_backoff)
                 continue
-            except Errors.KafkaError as err:
+            except errors.KafkaError as err:
                 log.error("FindCoordinator Request failed: %s", err)
                 raise KafkaError(repr(err)) from err
 
@@ -399,7 +398,7 @@ class BaseHandler:
             resp = await self._sender.client.send(node_id, req, group=self.group)
         except IncompatibleBrokerVersion:
             raise
-        except (Errors.NodeNotReadyError, Errors.RequestTimedOutError) as err:
+        except (errors.NodeNotReadyError, errors.RequestTimedOutError) as err:
             log.warning("Cannot send %r to %s: %r", req.__class__, node_id, err)
             retry_backoff = self.handle_error()
             await asyncio.sleep(retry_backoff)
@@ -437,7 +436,7 @@ class InitPIDHandler(BaseHandler):
     def handle_response(self, resp):
         txn_manager = self._sender._txn_manager
         error_code = resp.error_code
-        if error_code == Errors.NoError.errno:
+        if error_code == errors.NoError.errno:
             log.debug(
                 "Successfully found PID=%s EPOCH=%s for Producer %s",
                 resp.producer_id,
@@ -463,7 +462,7 @@ class InitPIDHandler(BaseHandler):
                 txn_manager.transactional_id
             )
         else:
-            error = Errors.exception_for_code(error_code)
+            error = errors.exception_for_code(error_code)
             log.error("Unexpected error during InitProducerIdRequest: %s", error)
             raise error
 
@@ -504,7 +503,7 @@ class AddPartitionsToTxnHandler(BaseHandler):
             for partition, error_code in partitions:
                 tp = TopicPartition(topic, partition)
 
-                if error_code == Errors.NoError.errno:
+                if error_code == errors.NoError.errno:
                     log.debug("Added partition %s to transaction", tp)
                     txn_manager.partition_added(tp)
                 elif error_code in (
@@ -533,7 +532,7 @@ class AddPartitionsToTxnHandler(BaseHandler):
                     InvalidProducerIdMapping.errno,
                     InvalidTxnState.errno,
                 ):
-                    raise Errors.exception_for_code(error_code)
+                    raise errors.exception_for_code(error_code)
                 elif error_code == TopicAuthorizationFailedError.errno:
                     unauthorized_topics.add(topic)
                 elif error_code == OperationNotAttempted.errno:
@@ -543,7 +542,7 @@ class AddPartitionsToTxnHandler(BaseHandler):
                         txn_manager.transactional_id
                     )
                 else:
-                    error = Errors.exception_for_code(error_code)
+                    error = errors.exception_for_code(error_code)
                     log.error(
                         "Could not add partition %s due to unexpected error: %s",
                         partition,
@@ -584,7 +583,7 @@ class AddOffsetsToTxnHandler(BaseHandler):
         group_id = self._group_id
 
         error_code = resp.error_code
-        if error_code == Errors.NoError.errno:
+        if error_code == errors.NoError.errno:
             log.debug("Successfully added consumer group %s to transaction", group_id)
             txn_manager.consumer_group_added(group_id)
             return None
@@ -602,7 +601,7 @@ class AddOffsetsToTxnHandler(BaseHandler):
         elif error_code == InvalidProducerEpoch.errno:
             raise ProducerFenced()
         elif error_code == InvalidTxnState.errno:
-            raise Errors.exception_for_code(error_code)
+            raise errors.exception_for_code(error_code)
         elif error_code == TransactionalIdAuthorizationFailed.errno:
             raise client_errors.TransactionalIdAuthorizationFailed(
                 txn_manager.transactional_id
@@ -613,7 +612,7 @@ class AddOffsetsToTxnHandler(BaseHandler):
             )
             return None
         else:
-            error = Errors.exception_for_code(error_code)
+            error = errors.exception_for_code(error_code)
             log.error("Could not add consumer group due to unexpected error: %s", error)
             raise error
 
@@ -658,7 +657,7 @@ class TxnOffsetCommitHandler(BaseHandler):
             for partition, error_code in partitions:
                 tp = TopicPartition(topic, partition)
 
-                if error_code == Errors.NoError.errno:
+                if error_code == errors.NoError.errno:
                     offset = self._offsets[tp].offset
                     log.debug(
                         "Offset %s for partition %s committed to group %s",
@@ -692,7 +691,7 @@ class TxnOffsetCommitHandler(BaseHandler):
                     txn_manager.error_transaction(exc)
                     return None
                 else:
-                    error = Errors.exception_for_code(error_code)
+                    error = errors.exception_for_code(error_code)
                     log.error(
                         "Could not commit offset for partition %s due to "
                         "unexpected error: %s",
@@ -729,7 +728,7 @@ class EndTxnHandler(BaseHandler):
         txn_manager = self._sender._txn_manager
         error_code = resp.error_code
 
-        if error_code == Errors.NoError.errno:
+        if error_code == errors.NoError.errno:
             txn_manager.complete_transaction()
             return None
         elif error_code in (
@@ -746,9 +745,9 @@ class EndTxnHandler(BaseHandler):
         elif error_code == InvalidProducerEpoch.errno:
             raise ProducerFenced()
         elif error_code == InvalidTxnState.errno:
-            raise Errors.exception_for_code(error_code)
+            raise errors.exception_for_code(error_code)
         else:
-            error = Errors.exception_for_code(error_code)
+            error = errors.exception_for_code(error_code)
             log.error("Could not end transaction due to unexpected error: %s", error)
             raise error
 
@@ -855,7 +854,7 @@ class SendProduceReqHandler(BaseHandler):
                 if batch is None:
                     continue
 
-                if error_code == Errors.NoError.errno:
+                if error_code == errors.NoError.errno:
                     batch.done(offset, timestamp, log_start_offset)
                 elif error_code == DuplicateSequenceNumber.errno:
                     # If we have received a duplicate sequence error,
@@ -875,7 +874,7 @@ class SendProduceReqHandler(BaseHandler):
                         exception=client_errors.TopicAuthorizationFailedError(topic)
                     )
                 else:
-                    error = Errors.exception_for_code(error_code)
+                    error = errors.exception_for_code(error_code)
                     if not self._can_retry(error, batch):
                         batch.failure(exception=error)
                     else:

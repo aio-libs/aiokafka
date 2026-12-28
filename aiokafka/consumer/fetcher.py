@@ -6,7 +6,7 @@ import random
 import time
 from itertools import chain
 
-import aiokafka.errors as Errors
+from aiokafka import errors
 from aiokafka.client_errors import TopicAuthorizationFailedError
 from aiokafka.consumer.errors import NoOffsetForPartitionError, OffsetOutOfRangeError
 from aiokafka.errors import ConsumerStoppedError, KafkaTimeoutError, RecordTooLargeError
@@ -216,7 +216,7 @@ class PartitionRecords:
             if self._check_crcs and not next_batch.validate_crc():
                 # This iterator will be closed after the exception, so we don't
                 # try to drain other batches here. They will be refetched.
-                raise Errors.CorruptRecordException(f"Invalid CRC - {tp}")
+                raise errors.CorruptRecordException(f"Invalid CRC - {tp}")
 
             if (
                 self._isolation_level == READ_COMMITTED
@@ -290,7 +290,7 @@ class PartitionRecords:
         try:
             control_record = next(next_batch)
         except StopIteration:  # pragma: no cover
-            raise Errors.KafkaError(
+            raise errors.KafkaError(
                 "Control batch did not contain any records"
             ) from None
         return ControlRecord.parse(control_record.key) == ABORT_MARKER
@@ -513,7 +513,7 @@ class Fetcher:
                     while subscription is None or subscription.assignment is None:
                         # Critical coordination errors are passed to the user,
                         # but the fetcher can ignore them.
-                        with contextlib.suppress(Errors.KafkaError):
+                        with contextlib.suppress(errors.KafkaError):
                             await self._subscriptions.wait_for_assignment()
                         # The subscription may have changed before we resumed.
                         subscription = self._subscriptions.subscription
@@ -570,7 +570,7 @@ class Fetcher:
             pass
         except Exception as exc:  # pragma: no cover
             log.exception("Unexpected error in fetcher routine")
-            raise Errors.KafkaError("Unexpected error during data retrieval") from exc
+            raise errors.KafkaError("Unexpected error during data retrieval") from exc
 
     def _get_actions_per_node(self, assignment):
         """For each assigned partition determine the action needed to be
@@ -736,7 +736,7 @@ class Fetcher:
         needs_wakeup = False
         try:
             response = await self._client.send(node_id, request)
-        except Errors.KafkaError as err:
+        except errors.KafkaError as err:
             log.error("Failed fetch messages from %s: %s", node_id, err)
             # If this fetch was routed to a preferred read replica (follower)
             # and failed at the transport/protocol level, evict the cached
@@ -793,7 +793,7 @@ class Fetcher:
                     )
                     continue
 
-                if error_code == Errors.NoError.errno:
+                if error_code == errors.NoError.errno:
                     if response.API_VERSION >= 11:
                         # part_data layout: [last_stable_offset,
                         # log_start_offset, aborted_transactions,
@@ -874,11 +874,11 @@ class Fetcher:
                     # until the broker hints another follower.
                     self._preferred_read_replica.pop(tp, None)
                     if error_code in (
-                        Errors.NotLeaderForPartitionError.errno,
-                        Errors.UnknownTopicOrPartitionError.errno,
+                        errors.NotLeaderForPartitionError.errno,
+                        errors.UnknownTopicOrPartitionError.errno,
                     ):
                         self._client.force_metadata_update()
-                    elif error_code == Errors.OffsetOutOfRangeError.errno:
+                    elif error_code == errors.OffsetOutOfRangeError.errno:
                         if self._default_reset_strategy != OffsetResetStrategy.NONE:
                             tp_state.await_reset(self._default_reset_strategy)
                         else:
@@ -891,7 +891,7 @@ class Fetcher:
                             fetch_offset,
                             tp,
                         )
-                    elif error_code == Errors.TopicAuthorizationFailedError.errno:
+                    elif error_code == errors.TopicAuthorizationFailedError.errno:
                         log.warning("Not authorized to read from topic %s.", tp.topic)
                         err = TopicAuthorizationFailedError(tp.topic)
                         self._set_error(tp, err)
@@ -899,7 +899,7 @@ class Fetcher:
                     else:
                         log.warning(
                             "Unexpected error while fetching data: %s",
-                            Errors.exception_for_code(error_code),
+                            errors.exception_for_code(error_code),
                         )
         return needs_wakeup
 
@@ -973,7 +973,7 @@ class Fetcher:
         try:
             try:
                 offsets = await self._proc_offset_request(node_id, topic_data)
-            except Errors.KafkaError as err:
+            except errors.KafkaError as err:
                 log.error("Failed fetch offsets from %s: %s", node_id, err)
                 await asyncio.sleep(self._retry_backoff)
                 return needs_wakeup
@@ -1015,7 +1015,7 @@ class Fetcher:
                 while True:
                     try:
                         offsets = await self._proc_offset_requests(timestamps)
-                    except Errors.KafkaError as error:
+                    except errors.KafkaError as error:
                         if not error.retriable:
                             raise
                         if error.invalid_metadata:
@@ -1058,14 +1058,14 @@ class Fetcher:
                     " wait for metadata refresh",
                     partition,
                 )
-                raise Errors.StaleMetadata(partition)
+                raise errors.StaleMetadata(partition)
             elif node_id == -1:
                 log.debug(
                     "Leader for partition %s unavailable for fetching "
                     "offset, wait for metadata refresh",
                     partition,
                 )
-                raise Errors.LeaderNotAvailableError(
+                raise errors.LeaderNotAvailableError(
                     "Leader unavailable while fetching offsets for topic "
                     f"{partition.topic!r}, partition {partition.partition}."
                 )
@@ -1092,7 +1092,7 @@ class Fetcher:
         for topic, part_data in response.topics:
             for part, error_code, *partition_info in part_data:
                 partition = TopicPartition(topic, part)
-                if error_code == Errors.NoError.errno:
+                if error_code == errors.NoError.errno:
                     if response.API_VERSION == 0:
                         offsets = partition_info[0]
                         assert len(offsets) <= 1, (
@@ -1121,7 +1121,7 @@ class Fetcher:
                         res_offsets[partition] = (offset, timestamp)
                     continue
 
-                if error_code == Errors.UnsupportedForMessageFormatError.errno:
+                if error_code == errors.UnsupportedForMessageFormatError.errno:
                     # The message format on the broker side is before 0.10.0,
                     # we will simply put None in the response.
                     log.debug(
@@ -1132,19 +1132,19 @@ class Fetcher:
                     )
                     continue
 
-                error = Errors.exception_for_code(
+                error = errors.exception_for_code(
                     error_code,
                     f"Failed to fetch offsets for topic {topic!r}, partition {part} "
                     f"from broker {node_id}.",
                 )
-                if error_code == Errors.NotLeaderForPartitionError.errno:
+                if error_code == errors.NotLeaderForPartitionError.errno:
                     log.debug(
                         "Attempt to fetch offsets for partition %s "
                         "failed "
                         "due to obsolete leadership information, retrying.",
                         partition,
                     )
-                elif error_code == Errors.UnknownTopicOrPartitionError.errno:
+                elif error_code == errors.UnknownTopicOrPartitionError.errno:
                     log.warning(
                         "Received unknown topic or partition error in "
                         "ListOffset request for partition %s. The "

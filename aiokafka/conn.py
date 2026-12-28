@@ -17,7 +17,7 @@ import warnings
 import weakref
 from enum import IntEnum
 
-import aiokafka.errors as Errors
+from aiokafka import errors
 from aiokafka.abc import AbstractTokenProvider
 from aiokafka.protocol.admin import (
     ApiVersionRequest,
@@ -266,8 +266,8 @@ class AIOKafkaConnection:
 
     async def _do_sasl_handshake(self):
         handshake_response = await self.send(SaslHandShakeRequest(self._sasl_mechanism))
-        if handshake_response.error_code != Errors.NoError.errno:
-            error = Errors.exception_for_code(
+        if handshake_response.error_code != errors.NoError.errno:
+            error = errors.exception_for_code(
                 handshake_response.error_code,
                 f"SASL handshake failed with broker {self.host}:{self.port} "
                 f"using security protocol {self._security_protocol}, "
@@ -278,7 +278,7 @@ class AIOKafkaConnection:
             raise error
 
         if self._sasl_mechanism not in handshake_response.enabled_mechanisms:
-            exc = Errors.UnsupportedSaslMechanismError(
+            exc = errors.UnsupportedSaslMechanismError(
                 f"Kafka broker does not support {self._sasl_mechanism} sasl "
                 "mechanism. Enabled mechanisms are: "
                 f"{handshake_response.enabled_mechanisms}"
@@ -323,8 +323,8 @@ class AIOKafkaConnection:
             # pass error messages to clients on source of error.
             if handshake_response is not None and handshake_response.API_VERSION > 0:
                 resp = await self.send(SaslAuthenticateRequest(payload))
-                if resp.error_code != Errors.NoError.errno:
-                    exc = Errors.exception_for_code(resp.error_code, resp.error_message)
+                if resp.error_code != errors.NoError.errno:
+                    exc = errors.exception_for_code(resp.error_code, resp.error_message)
                     self.close(reason=CloseReason.AUTH_FAILURE, exc=exc)
                     raise exc
                 auth_bytes = resp.sasl_auth_bytes
@@ -427,7 +427,7 @@ class AIOKafkaConnection:
 
     def send(self, request, expect_response=True):
         if self._writer is None:
-            raise Errors.KafkaConnectionError(
+            raise errors.KafkaConnectionError(
                 f"No connection to broker at {self._host}:{self._port}"
             )
 
@@ -443,7 +443,7 @@ class AIOKafkaConnection:
             self._writer.write(size + message)
         except OSError as err:
             self.close(reason=CloseReason.CONNECTION_BROKEN)
-            raise Errors.KafkaConnectionError(
+            raise errors.KafkaConnectionError(
                 f"Connection at {self._host}:{self._port} broken: {err}"
             ) from err
 
@@ -465,7 +465,7 @@ class AIOKafkaConnection:
 
     def _send_sasl_token(self, payload, expect_response=True):
         if self._writer is None:
-            raise Errors.KafkaConnectionError(
+            raise errors.KafkaConnectionError(
                 f"No connection to broker at {self._host}:{self._port}"
             )
         size = struct.pack(">i", len(payload))
@@ -473,7 +473,7 @@ class AIOKafkaConnection:
             self._writer.write(size + payload)
         except OSError as err:
             self.close(reason=CloseReason.CONNECTION_BROKEN)
-            raise Errors.KafkaConnectionError(
+            raise errors.KafkaConnectionError(
                 f"Connection at {self._host}:{self._port} broken: {err}"
             ) from err
 
@@ -499,7 +499,7 @@ class AIOKafkaConnection:
                 self._read_task = None
             for _, _, fut in self._requests:
                 if not fut.done():
-                    error = Errors.KafkaConnectionError(
+                    error = errors.KafkaConnectionError(
                         f"Connection at {self._host}:{self._port} closed"
                     )
                     if exc is not None:
@@ -543,7 +543,7 @@ class AIOKafkaConnection:
             (size,) = struct.unpack(">i", resp)
 
             if size < 0 or size > receive_message_max_bytes:
-                raise Errors.InvalidReceiveError(
+                raise errors.InvalidReceiveError(
                     f"Invalid frame length: {size} "
                     f"(maximum {receive_message_max_bytes} bytes)"
                 )
@@ -580,7 +580,7 @@ class AIOKafkaConnection:
                 )
 
             elif response_header.correlation_id != correlation_id:
-                error = Errors.CorrelationIdError(
+                error = errors.CorrelationIdError(
                     f"Correlation ids do not match: sent {correlation_id},"
                     f" recv {response_header.correlation_id}"
                 )

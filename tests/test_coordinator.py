@@ -3,8 +3,7 @@ import contextlib
 import re
 from unittest import mock
 
-import aiokafka.errors as Errors
-from aiokafka import ConsumerRebalanceListener, client_errors
+from aiokafka import ConsumerRebalanceListener, client_errors, errors
 from aiokafka.client import AIOKafkaClient
 from aiokafka.consumer.group_coordinator import (
     CoordinatorGroupRebalance,
@@ -180,7 +179,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         mocked = mock.MagicMock()
         coordinator._client = mocked
-        error_type = Errors.NoError
+        error_type = errors.NoError
 
         async def send(*agrs, **kw):
             resp = JoinGroupResponse_v0(
@@ -202,30 +201,30 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         self.assertEqual(_on_join_leader_mock.call_count, 1)
 
         # no exception expected, just wait
-        error_type = Errors.GroupLoadInProgressError
+        error_type = errors.GroupLoadInProgressError
         resp = await do_rebalance()
         self.assertIsNone(resp)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
 
-        error_type = Errors.InvalidGroupIdError
-        with self.assertRaises(Errors.InvalidGroupIdError):
+        error_type = errors.InvalidGroupIdError
+        with self.assertRaises(errors.InvalidGroupIdError):
             await do_rebalance()
         self.assertEqual(coordinator.need_rejoin(subsc), True)
 
         # no exception expected, member_id should be reset
         coordinator.member_id = "some_invalid_member_id"
-        error_type = Errors.UnknownMemberIdError
+        error_type = errors.UnknownMemberIdError
         resp = await do_rebalance()
         self.assertIsNone(resp)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
         self.assertEqual(coordinator.member_id, JoinGroupRequest.UNKNOWN_MEMBER_ID)
 
-        error_type = Errors.UnknownError()
-        with self.assertRaises(Errors.KafkaError):  # Masked as unknown error
+        error_type = errors.UnknownError()
+        with self.assertRaises(errors.KafkaError):  # Masked as unknown error
             await do_rebalance()
 
         # no exception expected, coordinator_id should be reset
-        error_type = Errors.GroupCoordinatorNotAvailableError
+        error_type = errors.GroupCoordinatorNotAvailableError
         resp = await do_rebalance()
         self.assertIsNone(resp)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
@@ -237,7 +236,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             return None
 
         # Sync group fails case
-        error_type = Errors.NoError
+        error_type = errors.NoError
         _on_join_leader_mock.side_effect = _on_join_leader
         resp = await do_rebalance()
         self.assertEqual(coordinator.coordinator_id, 15)
@@ -255,7 +254,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         self.assertEqual(_on_join_leader_mock.call_count, 2)
 
         # `_send_req` itself raises an error
-        mocked.send.side_effect = Errors.GroupCoordinatorNotAvailableError()
+        mocked.send.side_effect = errors.GroupCoordinatorNotAvailableError()
         resp = await do_rebalance()
         self.assertIsNone(resp)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
@@ -303,36 +302,36 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         coordinator.member_id = "some_invalid_member_id"
 
-        error_type = Errors.RebalanceInProgressError
+        error_type = errors.RebalanceInProgressError
         await do_sync_group()
         self.assertEqual(coordinator.member_id, "some_invalid_member_id")
         self.assertEqual(coordinator.need_rejoin(subsc), True)
 
-        error_type = Errors.UnknownMemberIdError
+        error_type = errors.UnknownMemberIdError
         await do_sync_group()
         self.assertEqual(coordinator.member_id, UNKNOWN_MEMBER_ID)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
 
-        error_type = Errors.NotCoordinatorForGroupError
+        error_type = errors.NotCoordinatorForGroupError
         await do_sync_group()
         self.assertEqual(coordinator.coordinator_id, None)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
         coordinator.coordinator_id = 15
         coordinator._coordinator_dead_fut = asyncio.get_running_loop().create_future()
 
-        error_type = Errors.UnknownError()
-        with self.assertRaises(Errors.KafkaError):  # Masked as some KafkaError
+        error_type = errors.UnknownError()
+        with self.assertRaises(errors.KafkaError):  # Masked as some KafkaError
             await do_sync_group()
         self.assertEqual(coordinator.need_rejoin(subsc), True)
 
-        error_type = Errors.GroupAuthorizationFailedError()
-        with self.assertRaises(Errors.GroupAuthorizationFailedError) as cm:
+        error_type = errors.GroupAuthorizationFailedError()
+        with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
             await do_sync_group()
         self.assertEqual(coordinator.need_rejoin(subsc), True)
         self.assertEqual(cm.exception.args[0], coordinator.group_id)
 
         # If ``send()`` itself raises an error
-        mocked.send.side_effect = Errors.GroupCoordinatorNotAvailableError()
+        mocked.send.side_effect = errors.GroupCoordinatorNotAvailableError()
         await do_sync_group()
         self.assertEqual(coordinator.coordinator_id, None)
         self.assertEqual(coordinator.need_rejoin(subsc), True)
@@ -443,7 +442,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
                         error_code = commit_error.pop(0).errno
                     else:
                         error_code = commit_error.errno
-                    if error_code == Errors.IllegalGenerationError.errno:
+                    if error_code == errors.IllegalGenerationError.errno:
                         # Membership can change while the commit is in flight.
                         coordinator.generation += 1
                         coordinator.member_id = "new-member"
@@ -454,39 +453,39 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             mocked.side_effect = mock_send_req
 
             # Not retriable errors are propagated
-            commit_error = Errors.GroupAuthorizationFailedError
-            with self.assertRaises(Errors.GroupAuthorizationFailedError) as cm:
+            commit_error = errors.GroupAuthorizationFailedError
+            with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
             assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
             self.assertEqual(cm.exception.args, (coordinator.group_id,))
             self.assertEqual(cm.exception.group_id, coordinator.group_id)
 
-            commit_error = Errors.TopicAuthorizationFailedError
-            with self.assertRaises(Errors.TopicAuthorizationFailedError) as cm:
+            commit_error = errors.TopicAuthorizationFailedError
+            with self.assertRaises(errors.TopicAuthorizationFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
             assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
             self.assertEqual(cm.exception.args, ({"topic1"},))
             self.assertEqual(cm.exception.unauthorized_topics, {"topic1"})
 
-            commit_error = Errors.InvalidCommitOffsetSizeError
-            with self.assertRaises(Errors.InvalidCommitOffsetSizeError):
+            commit_error = errors.InvalidCommitOffsetSizeError
+            with self.assertRaises(errors.InvalidCommitOffsetSizeError):
                 await coordinator.commit_offsets(assignment, offsets)
 
-            commit_error = Errors.OffsetMetadataTooLargeError
-            with self.assertRaises(Errors.OffsetMetadataTooLargeError):
+            commit_error = errors.OffsetMetadataTooLargeError
+            with self.assertRaises(errors.OffsetMetadataTooLargeError):
                 await coordinator.commit_offsets(assignment, offsets)
 
             # retriable errors should be retried
             commit_error = [
-                Errors.GroupLoadInProgressError,
-                Errors.GroupLoadInProgressError,
-                Errors.NoError,
+                errors.GroupLoadInProgressError,
+                errors.GroupLoadInProgressError,
+                errors.NoError,
             ]
             await coordinator.commit_offsets(assignment, offsets)
 
             # If rebalance is needed we can't commit offset
-            commit_error = Errors.RebalanceInProgressError
-            with self.assertRaises(Errors.CommitFailedError) as cm:
+            commit_error = errors.RebalanceInProgressError
+            with self.assertRaises(errors.CommitFailedError) as cm:
                 await coordinator.commit_offsets(assignment, offsets)
             self.assertIsInstance(cm.exception.__cause__, commit_error)
             self.assertTrue(coordinator.need_rejoin(subscription.subscription))
@@ -495,12 +494,12 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             assignment = subscription.subscription.assignment
 
             for commit_error, commit_method in (
-                (Errors.UnknownMemberIdError, coordinator.commit_offsets),
-                (Errors.IllegalGenerationError, coordinator._do_commit_offsets),
+                (errors.UnknownMemberIdError, coordinator.commit_offsets),
+                (errors.IllegalGenerationError, coordinator._do_commit_offsets),
             ):
                 was_member_id = coordinator.member_id
                 was_generation = coordinator.generation
-                with self.assertRaises(Errors.CommitFailedError) as cm:
+                with self.assertRaises(errors.CommitFailedError) as cm:
                     await commit_method(assignment, offsets)
                 cause = cm.exception.__cause__
                 assert isinstance(cause, commit_error)
@@ -520,18 +519,18 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
                 assignment = subscription.subscription.assignment
 
             # Coordinator errors should be retried after it was found again
-            commit_error = [Errors.GroupCoordinatorNotAvailableError, Errors.NoError]
+            commit_error = [errors.GroupCoordinatorNotAvailableError, errors.NoError]
             await coordinator.commit_offsets(assignment, offsets)
-            commit_error = [Errors.NotCoordinatorForGroupError, Errors.NoError]
+            commit_error = [errors.NotCoordinatorForGroupError, errors.NoError]
             await coordinator.commit_offsets(assignment, offsets)
-            commit_error = [Errors.RequestTimedOutError, Errors.NoError]
+            commit_error = [errors.RequestTimedOutError, errors.NoError]
             await coordinator.commit_offsets(assignment, offsets)
 
             # Make sure coordinator_id is reset properly each retry
             for retriable_error in (
-                Errors.GroupCoordinatorNotAvailableError,
-                Errors.NotCoordinatorForGroupError,
-                Errors.RequestTimedOutError,
+                errors.GroupCoordinatorNotAvailableError,
+                errors.NotCoordinatorForGroupError,
+                errors.RequestTimedOutError,
             ):
                 self.assertIsNotNone(coordinator.coordinator_id)
                 commit_error = retriable_error
@@ -543,8 +542,8 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
                 await coordinator.ensure_coordinator_known()
 
             # Unknown errors are just propagated too
-            commit_error = Errors.UnknownError
-            with self.assertRaises(Errors.UnknownError):
+            commit_error = errors.UnknownError
+            with self.assertRaises(errors.UnknownError):
                 await coordinator.commit_offsets(assignment, offsets)
 
         await coordinator.close()
@@ -574,7 +573,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
                         error_code = fetch_error.pop(0).errno
                     else:
                         error_code = fetch_error.errno
-                    if error_code == Errors.NoError.errno:
+                    if error_code == errors.NoError.errno:
                         offset = 10
                     else:
                         offset = -1
@@ -590,37 +589,37 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             self.assertEqual(mocked.call_count, 0)
 
             fetch_error = [
-                Errors.GroupLoadInProgressError,
-                Errors.GroupLoadInProgressError,
-                Errors.NoError,
-                Errors.NoError,
-                Errors.NoError,
+                errors.GroupLoadInProgressError,
+                errors.GroupLoadInProgressError,
+                errors.NoError,
+                errors.NoError,
+                errors.NoError,
             ]
             res = await coordinator.fetch_committed_offsets(partitions)
             self.assertEqual(res, {tp: OffsetAndMetadata(10, "")})
 
             # Just omit the topic with a warning
-            fetch_error = Errors.UnknownTopicOrPartitionError
+            fetch_error = errors.UnknownTopicOrPartitionError
             res = await coordinator.fetch_committed_offsets(partitions)
             self.assertEqual(res, {})
 
             fetch_error = [
-                Errors.NotCoordinatorForGroupError,
-                Errors.NotCoordinatorForGroupError,
-                Errors.NoError,
-                Errors.NoError,
-                Errors.NoError,
+                errors.NotCoordinatorForGroupError,
+                errors.NotCoordinatorForGroupError,
+                errors.NoError,
+                errors.NoError,
+                errors.NoError,
             ]
             r = await coordinator.fetch_committed_offsets(partitions)
             self.assertEqual(r, {tp: OffsetAndMetadata(10, "")})
 
-            fetch_error = Errors.GroupAuthorizationFailedError
-            with self.assertRaises(Errors.GroupAuthorizationFailedError) as cm:
+            fetch_error = errors.GroupAuthorizationFailedError
+            with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
                 await coordinator.fetch_committed_offsets(partitions)
             self.assertEqual(cm.exception.args[0], coordinator.group_id)
 
-            fetch_error = Errors.UnknownError
-            with self.assertRaises(Errors.KafkaError):
+            fetch_error = errors.UnknownError
+            with self.assertRaises(errors.KafkaError):
                 await coordinator.fetch_committed_offsets(partitions)
 
         await coordinator.close()
@@ -834,7 +833,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         # during OffsetCommit, UnknownMemberIdError is raised
         _orig_send_req = coordinator._send_req
-        resp_topics = [("topic1", [(0, Errors.UnknownMemberIdError.errno)])]
+        resp_topics = [("topic1", [(0, errors.UnknownMemberIdError.errno)])]
         with mock.patch.object(coordinator, "_send_req") as mocked:
 
             async def mock_send_req(request):
@@ -844,7 +843,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
             mocked.side_effect = mock_send_req
 
-            with self.assertRaises(Errors.CommitFailedError):
+            with self.assertRaises(errors.CommitFailedError):
                 await coordinator.commit_offsets(assignment, offsets)
             self.assertTrue(coordinator.need_rejoin(subscription.subscription))
             # Waiting will assure we could rebalance even if commit fails
@@ -878,7 +877,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         )
 
         # We did not call ensure_coordinator_known yet
-        with self.assertRaises(Errors.GroupCoordinatorNotAvailableError):
+        with self.assertRaises(errors.GroupCoordinatorNotAvailableError):
             await coordinator._send_req(request)
 
         await coordinator.ensure_coordinator_known()
@@ -887,12 +886,12 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         with mock.patch.object(client, "send") as mocked:
 
             async def mock_send(*args, **kw):
-                raise Errors.KafkaError("Some unexpected error")
+                raise errors.KafkaError("Some unexpected error")
 
             mocked.side_effect = mock_send
 
             # _send_req should mark coordinator dead on errors
-            with self.assertRaises(Errors.KafkaError):
+            with self.assertRaises(errors.KafkaError):
                 await coordinator._send_req(request)
             self.assertIsNone(coordinator.coordinator_id)
 
@@ -963,7 +962,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         # Raising an error should not prevent from closing. Error should be
         # just logged
-        waiter.set_exception(Errors.UnknownError())
+        waiter.set_exception(errors.UnknownError())
         await close_task
 
     @run_until_complete
@@ -1019,21 +1018,21 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         # CASE: lookup fails with error first time. We update metadata and try
         # again
         coordinator.coordinator_dead()
-        coordinator_lookup = [0, Errors.UnknownTopicOrPartitionError()]
+        coordinator_lookup = [0, errors.UnknownTopicOrPartitionError()]
         await coordinator.ensure_coordinator_known()
         self.assertEqual(client.force_metadata_update.call_count, 1)
 
         # CASE: Special case for group authorization
         coordinator.coordinator_dead()
-        coordinator_lookup = [0, Errors.GroupAuthorizationFailedError()]
-        with self.assertRaises(Errors.GroupAuthorizationFailedError) as cm:
+        coordinator_lookup = [0, errors.GroupAuthorizationFailedError()]
+        with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
             await coordinator.ensure_coordinator_known()
         self.assertEqual(cm.exception.args[0], coordinator.group_id)
 
         # CASE: unretriable errors should be reraised to higher level
         coordinator.coordinator_dead()
-        coordinator_lookup = [0, Errors.UnknownError()]
-        with self.assertRaises(Errors.UnknownError):
+        coordinator_lookup = [0, errors.UnknownError()]
+        with self.assertRaises(errors.UnknownError):
             await coordinator.ensure_coordinator_known()
 
     @run_until_complete
@@ -1073,20 +1072,20 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
         mocked.side_effect = mock_send_req
 
         coordinator.coordinator_id = 15
-        heartbeat_error = Errors.GroupCoordinatorNotAvailableError()
+        heartbeat_error = errors.GroupCoordinatorNotAvailableError()
         success = await coordinator._do_heartbeat()
         self.assertFalse(success)
         self.assertIsNone(coordinator.coordinator_id)
 
         coordinator._rejoin_needed_fut = asyncio.get_running_loop().create_future()
-        heartbeat_error = Errors.RebalanceInProgressError()
+        heartbeat_error = errors.RebalanceInProgressError()
         success = await coordinator._do_heartbeat()
         self.assertTrue(success)
         self.assertTrue(coordinator._rejoin_needed_fut.done())
 
         coordinator.member_id = "some_member"
         coordinator._rejoin_needed_fut = asyncio.get_running_loop().create_future()
-        heartbeat_error = Errors.IllegalGenerationError()
+        heartbeat_error = errors.IllegalGenerationError()
         success = await coordinator._do_heartbeat()
         self.assertFalse(success)
         self.assertTrue(coordinator._rejoin_needed_fut.done())
@@ -1094,35 +1093,35 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         coordinator.member_id = "some_member"
         coordinator._rejoin_needed_fut = asyncio.get_running_loop().create_future()
-        heartbeat_error = Errors.UnknownMemberIdError()
+        heartbeat_error = errors.UnknownMemberIdError()
         success = await coordinator._do_heartbeat()
         self.assertFalse(success)
         self.assertTrue(coordinator._rejoin_needed_fut.done())
         self.assertEqual(coordinator.member_id, UNKNOWN_MEMBER_ID)
 
-        heartbeat_error = Errors.GroupAuthorizationFailedError()
-        with self.assertRaises(Errors.GroupAuthorizationFailedError) as cm:
+        heartbeat_error = errors.GroupAuthorizationFailedError()
+        with self.assertRaises(errors.GroupAuthorizationFailedError) as cm:
             await coordinator._do_heartbeat()
         self.assertEqual(cm.exception.args[0], coordinator.group_id)
 
-        heartbeat_error = Errors.UnknownError()
-        with self.assertRaises(Errors.KafkaError):
+        heartbeat_error = errors.UnknownError()
+        with self.assertRaises(errors.KafkaError):
             await coordinator._do_heartbeat()
 
         heartbeat_error = 32767
-        with self.assertRaises(Errors.KafkaError) as cm:
+        with self.assertRaises(errors.KafkaError) as cm:
             await coordinator._do_heartbeat()
         cause = cm.exception.__cause__
-        assert isinstance(cause, Errors.UnknownError)
+        assert isinstance(cause, errors.UnknownError)
         self.assertEqual(cause.errno, heartbeat_error)
         self.assertIn(str(heartbeat_error), str(cm.exception))
 
         heartbeat_error = None
-        send_req_error = Errors.RequestTimedOutError()
+        send_req_error = errors.RequestTimedOutError()
         success = await coordinator._do_heartbeat()
         self.assertFalse(success)
 
-        heartbeat_error = Errors.NoError()
+        heartbeat_error = errors.NoError()
         send_req_error = None
         success = await coordinator._do_heartbeat()
         self.assertTrue(success)
@@ -1248,13 +1247,13 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         # Retriable error will be skipped
         assignment, _tp_state, fut = reset_assignment()
-        mocked.side_effect = Errors.GroupCoordinatorNotAvailableError()
+        mocked.side_effect = errors.GroupCoordinatorNotAvailableError()
         resp = await coordinator._maybe_refresh_commit_offsets(assignment)
         self.assertEqual(resp, False)
 
         # Not retriable error will not be skipped
-        mocked.side_effect = Errors.UnknownError()
-        with self.assertRaises(Errors.UnknownError):
+        mocked.side_effect = errors.UnknownError()
+        with self.assertRaises(errors.UnknownError):
             await coordinator._maybe_refresh_commit_offsets(assignment)
 
     @run_until_complete
@@ -1312,7 +1311,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         # Retriable errors should backoff and retry, no skip autocommit
         coordinator._next_autocommit_deadline = 0
-        mocked.side_effect = Errors.NotCoordinatorForGroupError()
+        mocked.side_effect = errors.NotCoordinatorForGroupError()
         now = loop.time()
         timeout = await coordinator._maybe_do_autocommit(assignment)
         self.assertEqual(timeout, 0.05)
@@ -1324,16 +1323,16 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         # CommitFailedError should also retry after rejoining the group.
         coordinator._next_autocommit_deadline = 0
-        mocked.side_effect = Errors.CommitFailedError()
+        mocked.side_effect = errors.CommitFailedError()
         now = loop.time()
         timeout = await coordinator._maybe_do_autocommit(assignment)
         self.assertEqual(timeout, 0.05)
 
         # Not retriable errors should skip autocommit and log
-        mocked.side_effect = Errors.UnknownError()
+        mocked.side_effect = errors.UnknownError()
         now = loop.time()
         coordinator._next_autocommit_deadline = 0
-        with self.assertRaises(Errors.KafkaError):
+        with self.assertRaises(errors.KafkaError):
             await coordinator._maybe_do_autocommit(assignment)
 
     @run_until_complete
@@ -1487,7 +1486,7 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
         # CASE: on close we should perform finalizer and ignore it's error
         coordinator._maybe_do_last_autocommit = last_commit_mock = mock.Mock()
-        last_commit_mock.side_effect = Errors.UnknownError()
+        last_commit_mock.side_effect = errors.UnknownError()
         await coordinator.close()
         self.assertTrue(task.done())
 

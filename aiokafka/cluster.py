@@ -5,7 +5,7 @@ import threading
 import time
 from concurrent.futures import Future
 
-from aiokafka import errors as Errors
+from aiokafka import errors
 from aiokafka.conn import collect_hosts
 from aiokafka.structs import BrokerMetadata, PartitionMetadata, TopicPartition
 
@@ -201,7 +201,7 @@ class ClusterMetadata:
         """
         if not metadata.brokers:
             log.warning("No broker metadata found in MetadataResponse -- ignoring.")
-            self.failed_update(Errors.MetadataEmptyBrokerList(metadata))
+            self.failed_update(errors.MetadataEmptyBrokerList(metadata))
             return
 
         _new_brokers = {}
@@ -231,7 +231,7 @@ class ClusterMetadata:
                 error_code, topic, is_internal, partitions = topic_data
             if is_internal:
                 _new_internal_topics.add(topic)
-            if error_code == Errors.NoError.errno:
+            if error_code == errors.NoError.errno:
                 _new_partitions[topic] = {}
                 # Starting with v5, MetadataResponse contains more than 5 fields
                 for p_error, partition, leader, replicas, isr, *_ in partitions:
@@ -252,23 +252,23 @@ class ClusterMetadata:
             elif self.need_all_topic_metadata:
                 continue
 
-            elif error_code == Errors.LeaderNotAvailableError.errno:
+            elif error_code == errors.LeaderNotAvailableError.errno:
                 log.warning(
                     "Topic %s is not available during auto-create initialization",
                     topic,
                 )
-            elif error_code == Errors.UnknownTopicOrPartitionError.errno:
+            elif error_code == errors.UnknownTopicOrPartitionError.errno:
                 log.error("Topic %s not found in cluster metadata", topic)
-            elif error_code == Errors.TopicAuthorizationFailedError.errno:
+            elif error_code == errors.TopicAuthorizationFailedError.errno:
                 log.error("Topic %s is not authorized for this client", topic)
                 _new_unauthorized_topics.add(topic)
-            elif error_code == Errors.InvalidTopicError.errno:
+            elif error_code == errors.InvalidTopicError.errno:
                 log.error("'%s' is not a valid topic name", topic)
             else:
                 log.error(
                     "Error fetching metadata for topic %s: %s",
                     topic,
-                    Errors.exception_for_code(error_code),
+                    errors.exception_for_code(error_code),
                 )
 
         with self._lock:

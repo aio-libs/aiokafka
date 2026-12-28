@@ -5,8 +5,7 @@ import time
 import warnings
 from enum import IntEnum
 
-import aiokafka.errors as Errors
-from aiokafka import __version__
+from aiokafka import __version__, errors
 from aiokafka.client_errors import TopicAuthorizationFailedError
 from aiokafka.cluster import ClusterMetadata
 from aiokafka.conn import (
@@ -550,6 +549,6 @@ class AIOKafkaClient:
         request = FindCoordinatorRequest(coordinator_key, coordinator_type)
         resp = await self.send(node_id, request)
         log.debug("Received group coordinator response %s", resp)
-        if resp.error_code != Errors.NoError.errno:
-            raise Errors.exception_for_code(resp.error_code)
+        if resp.error_code != errors.NoError.errno:
+            raise errors.exception_for_code(resp.error_code)
         return resp.coordinator_id
