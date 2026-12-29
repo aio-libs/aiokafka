@@ -43,6 +43,8 @@ Bugfixes:
   ``FetchSessionIdNotFound``, ``InvalidFetchSessionEpoch`` and ``ListenerNotFound``
   retriable, with metadata refresh required for unavailable replicas and missing
   listeners.
+* Fix metadata refresh on invalid metadata errors after produce batch expiry or
+  during offset reset, and on replica or storage errors in fetch responses.
 
 Breaking changes:
 
