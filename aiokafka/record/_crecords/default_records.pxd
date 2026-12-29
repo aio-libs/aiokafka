@@ -7,6 +7,7 @@ cdef class DefaultRecordBatch:
     cdef:
         Py_buffer _buffer
         int _decompressed
+        Py_ssize_t _decompressed_batch_max_bytes
         Py_ssize_t _pos
         int32_t _next_record_index
 
@@ -29,7 +30,8 @@ cdef class DefaultRecordBatch:
 
     @staticmethod
     cdef inline DefaultRecordBatch new(
-        bytes buffer, Py_ssize_t pos, Py_ssize_t slice_end, char magic)
+        bytes buffer, Py_ssize_t pos, Py_ssize_t slice_end, char magic,
+        Py_ssize_t decompressed_batch_max_bytes)
 
     cdef DefaultRecord _read_msg(self)
 
