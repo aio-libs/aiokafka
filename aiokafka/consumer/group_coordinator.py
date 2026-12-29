@@ -627,6 +627,9 @@ class GroupCoordinator(BaseCoordinator):
                 if self._closing.done():
                     break
                 subscription = self._subscription.subscription
+                if subscription is None:
+                    # The subscription may have been cleared before we resumed.
+                    continue
             assert subscription is not None and subscription.active
             auto_assigned = self._subscription.partitions_auto_assigned()
 

@@ -33,6 +33,27 @@ from ._testutil import KafkaIntegrationTestCase, run_until_complete
 UNKNOWN_MEMBER_ID = JoinGroupRequest.UNKNOWN_MEMBER_ID
 
 
+async def test_coordinator_subscription_lost_before_resuming():
+    async with contextlib.AsyncExitStack() as stack:
+        client = AIOKafkaClient(bootstrap_servers=[])
+        stack.push_async_callback(client.close)
+        subscription = SubscriptionState()
+        subscription.register_fetch_waiters(set())
+        coordinator = GroupCoordinator(client, subscription)
+        stack.push_async_callback(coordinator.close)
+
+        await asyncio.sleep(0)  # Let the coordinator wait for a subscription.
+        assert len(subscription._subscription_waiters) == 1
+        subscription.subscribe({"topic"})
+        subscription.unsubscribe()
+
+        # Let asyncio.wait process the notification and the coordinator resume.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        coordinator.check_errors()
+        assert len(subscription._subscription_waiters) == 1
+
+
 class RebalanceListenerForTest(ConsumerRebalanceListener):
     def __init__(self):
         self.revoked = []
