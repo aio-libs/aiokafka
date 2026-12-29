@@ -20,6 +20,7 @@ from aiokafka.consumer.fetcher import (
 )
 from aiokafka.consumer.subscription_state import SubscriptionState
 from aiokafka.errors import (
+    KafkaStorageError,
     KafkaTimeoutError,
     LeaderNotAvailableError,
     NoError,
@@ -330,14 +331,27 @@ class TestFetcher(unittest.TestCase):
         assignment = subscriptions.subscription.assignment
         tp_state = assignment.state_value(tp)
 
-        # error -> no partition found (UnknownTopicOrPartitionError)
+        # Errors requiring a metadata refresh
         subscriptions.seek(tp, 4)
         fetcher._records.clear()
-        fetch_response = FetchResponse([("test", [(0, 3, 9, raw_batch)])])
-        cc = client.force_metadata_update.call_count
-        needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
-        self.assertEqual(needs_wake_up, False)
-        self.assertEqual(client.force_metadata_update.call_count, cc + 1)
+        for error_type in (
+            UnknownTopicOrPartitionError,
+            NotLeaderForPartitionError,
+            ReplicaNotAvailableError,
+            KafkaStorageError,
+        ):
+            with self.subTest(error=error_type.__name__):
+                fetch_response = FetchResponse(
+                    [("test", [(0, error_type.errno, 9, raw_batch)])]
+                )
+                cc = client.force_metadata_update.call_count
+                needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
+                self.assertEqual(needs_wake_up, False)
+                self.assertEqual(client.force_metadata_update.call_count, cc + 1)
+                # No records or errors are buffered for the consumer.
+                self.assertEqual(fetcher._records, {})
+                # Retry fetching from the same offset.
+                self.assertEqual(tp_state.position, 4)
 
         # error -> topic auth failed (TopicAuthorizationFailedError)
         fetch_response = FetchResponse([("test", [(0, 29, 9, raw_batch)])])

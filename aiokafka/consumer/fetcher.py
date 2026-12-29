@@ -876,8 +876,18 @@ class Fetcher:
                     self._preferred_read_replica.pop(tp, None)
                     if error_code in (
                         errors.NotLeaderForPartitionError.errno,
-                        errors.UnknownTopicOrPartitionError.errno,
+                        errors.ReplicaNotAvailableError.errno,
+                        errors.KafkaStorageError.errno,
+                        # FIXME: Handle FENCED_LEADER_EPOCH (74) and
+                        # OFFSET_NOT_AVAILABLE (78) once registered.
                     ):
+                        self._client.force_metadata_update()
+                    elif error_code == errors.UnknownTopicOrPartitionError.errno:
+                        log.warning(
+                            "Received unknown topic or partition error in fetch"
+                            " for partition %s",
+                            tp,
+                        )
                         self._client.force_metadata_update()
                     elif error_code == errors.OffsetOutOfRangeError.errno:
                         if self._default_reset_strategy != OffsetResetStrategy.NONE:
