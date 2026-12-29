@@ -39,6 +39,10 @@ Bugfixes:
   ``ProducerFenced`` handlers.
 * Retry broker-reported record corruption and raise non-retriable
   ``RecordDecodeError`` for locally detected corruption.
+* Make ``ReplicaNotAvailableError``, ``ConcurrentTransactions``,
+  ``FetchSessionIdNotFound``, ``InvalidFetchSessionEpoch`` and ``ListenerNotFound``
+  retriable, with metadata refresh required for unavailable replicas and missing
+  listeners.
 
 Breaking changes:
 

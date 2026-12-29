@@ -22,9 +22,11 @@ from aiokafka.consumer.subscription_state import SubscriptionState
 from aiokafka.errors import (
     KafkaTimeoutError,
     LeaderNotAvailableError,
+    NoError,
     NoOffsetForPartitionError,
     NotLeaderForPartitionError,
     OffsetOutOfRangeError,
+    ReplicaNotAvailableError,
     TopicAuthorizationFailedError,
     UnknownError,
     UnknownTopicOrPartitionError,
@@ -540,6 +542,7 @@ class TestFetcher(unittest.TestCase):
 
         subscriptions = SubscriptionState()
         fetcher = Fetcher(client, subscriptions)
+        self.add_cleanup(fetcher.close)
         tp0 = TopicPartition("topic", 0)
         tp1 = TopicPartition("topic", 1)
 
@@ -607,6 +610,24 @@ class TestFetcher(unittest.TestCase):
             if cm is not None:
                 self.assertIn("Received unknown topic or partition error", cm.output[0])
             self.assertIn("topic 'topic', partition 0", str(caught.exception))
+
+        # An unavailable replica requires a metadata refresh before retrying.
+        with (
+            mock.patch.object(
+                client,
+                "send",
+                side_effect=[
+                    OffsetResponse_v1(
+                        [("topic", [(0, ReplicaNotAvailableError.errno, -1, -1)])]
+                    ),
+                    OffsetResponse_v1([("topic", [(0, NoError.errno, 1000, 9999)])]),
+                ],
+            ),
+            mock.patch.object(client, "force_metadata_update") as update,
+        ):
+            offsets = await fetcher.get_offsets_by_times({tp0: 0}, 1000)
+            self.assertEqual(offsets, {tp0: OffsetAndTimestamp(9999, 1000)})
+            update.assert_called_once_with()
 
         # A broker may return an error code introduced in a newer version.
         response = OffsetResponse_v1([("topic", [(0, 32767, -1, -1)])])

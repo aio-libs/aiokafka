@@ -355,9 +355,9 @@ class BrokerNotAvailableError(BrokerResponseError):
 class ReplicaNotAvailableError(BrokerResponseError):
     errno = 9
     message = "REPLICA_NOT_AVAILABLE"
-    description = (
-        "If replica is expected on a broker, but is not (this can be safely ignored)."
-    )
+    description = "The replica is not available for the requested topic-partition."
+    retriable = True
+    invalid_metadata = True
 
 
 class MessageSizeTooLargeError(BrokerResponseError):
@@ -724,6 +724,7 @@ class ConcurrentTransactions(BrokerResponseError):
         "The producer attempted to update a transaction while another "
         "concurrent operation on the same transaction was ongoing"
     )
+    retriable = True
 
 
 class TransactionCoordinatorFenced(BrokerResponseError):
@@ -858,12 +859,14 @@ class FetchSessionIdNotFound(BrokerResponseError):
     errno = 70
     message = "FETCH_SESSION_ID_NOT_FOUND"
     description = "The fetch session ID was not found"
+    retriable = True
 
 
 class InvalidFetchSessionEpoch(BrokerResponseError):
     errno = 71
     message = "INVALID_FETCH_SESSION_EPOCH"
     description = "The fetch session epoch is invalid"
+    retriable = True
 
 
 class ListenerNotFound(BrokerResponseError):
@@ -873,6 +876,8 @@ class ListenerNotFound(BrokerResponseError):
         "There is no listener on the leader broker that matches the"
         " listener on which metadata request was processed"
     )
+    retriable = True
+    invalid_metadata = True
 
 
 class MemberIdRequired(BrokerResponseError):
