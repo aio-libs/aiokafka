@@ -223,12 +223,23 @@ class TestFetcher(unittest.TestCase):
         self.assertEqual(cm.exception.partitions, {partition})
 
         # CASE: if _proc_offset_request errored, we will retry on another spin
-        fetcher._proc_offset_request.side_effect = UnknownError()
-        assignment, tp_state = reset_assignment()
-        tp_state.await_reset(OffsetResetStrategy.LATEST)
-        await fetcher._update_fetch_positions(assignment, 0, [partition])
-        self.assertIsNone(tp_state._position)
-        self.assertTrue(tp_state.awaiting_reset)
+        for error_type, expected_updates in (
+            (UnknownError, 0),
+            (NotLeaderForPartitionError, 1),
+        ):
+            with (
+                self.subTest(error=error_type.__name__),
+                mock.patch.object(
+                    client, "force_metadata_update", autospec=True
+                ) as update,
+            ):
+                fetcher._proc_offset_request.side_effect = error_type()
+                assignment, tp_state = reset_assignment()
+                tp_state.await_reset(OffsetResetStrategy.LATEST)
+                await fetcher._update_fetch_positions(assignment, 0, [partition])
+                self.assertIsNone(tp_state._position)
+                self.assertTrue(tp_state.awaiting_reset)
+                self.assertEqual(update.call_count, expected_updates)
 
         # CASE: reset 2 partitions separately, 1 will raise, 1 will get
         #       committed

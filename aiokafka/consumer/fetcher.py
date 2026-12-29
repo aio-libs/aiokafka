@@ -986,6 +986,8 @@ class Fetcher:
                 offsets = await self._proc_offset_request(node_id, topic_data)
             except errors.KafkaError as err:
                 log.error("Failed fetch offsets from %s: %s", node_id, err)
+                if err.invalid_metadata:
+                    self._client.force_metadata_update()
                 await asyncio.sleep(self._retry_backoff)
                 return needs_wakeup
         except asyncio.CancelledError:
