@@ -10,6 +10,7 @@ New features:
 * Introduce ``ProducerListener`` in ``aiokafka.listeners`` and allow multiple
   producer event listeners through ``listeners=[...]``. Preserve batch callback
   arguments and synchronous delivery (pr #1213 by @Gleb-Shipilov).
+* Build binary packages for Linux riscv64
 
 Bugfixes:
 
