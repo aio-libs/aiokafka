@@ -43,10 +43,17 @@ def test_exception_for_unknown_code(code, error_type, message):
     "error_type",
     [
         errors.OffsetOutOfRangeError,
+        errors.CorruptRecordException,
+        errors.ReplicaNotAvailableError,
+        errors.NetworkException,
         errors.TopicAuthorizationFailedError,
         errors.GroupAuthorizationFailedError,
-        errors.TransactionalIdAuthorizationFailed,
         errors.InvalidProducerEpoch,
+        errors.ConcurrentTransactions,
+        errors.TransactionalIdAuthorizationFailed,
+        errors.FetchSessionIdNotFound,
+        errors.InvalidFetchSessionEpoch,
+        errors.ListenerNotFound,
         errors.ProducerFenced,
     ],
 )
