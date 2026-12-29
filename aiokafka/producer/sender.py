@@ -884,6 +884,8 @@ class SendProduceReqHandler(BaseHandler):
                     )
                 else:
                     error = errors.exception_for_code(error_code)
+                    if error.invalid_metadata:
+                        self._client.force_metadata_update()
                     if not self._can_retry(error, batch):
                         batch.failure(exception=error)
                     else:
@@ -893,9 +895,6 @@ class SendProduceReqHandler(BaseHandler):
                             tp,
                             global_error or error,
                         )
-                        # Ok, we can retry this batch
-                        if error.invalid_metadata:
-                            self._client.force_metadata_update()
                         self._to_reenqueue.append(batch)
 
     def handle_error(self):
