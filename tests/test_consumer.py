@@ -26,6 +26,7 @@ from aiokafka.errors import (
 )
 from aiokafka.producer import AIOKafkaProducer
 from aiokafka.record import MemoryRecords
+from aiokafka.record.errors import RecordDecodeError
 from aiokafka.structs import OffsetAndMetadata, OffsetAndTimestamp, TopicPartition
 
 from ._testutil import (
@@ -1694,8 +1695,9 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
             await self.send_messages(0, [0])
 
             # We should be able to continue if next time we get normal record
-            with self.assertRaises(CorruptRecordException):
+            with self.assertRaises(CorruptRecordException) as cm:
                 await consumer.getone()
+            self.assertIsInstance(cm.exception, RecordDecodeError)
 
             # All other calls should succeed
             res = await consumer.getmany(timeout_ms=2000)

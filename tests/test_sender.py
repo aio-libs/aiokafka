@@ -7,6 +7,7 @@ from aiokafka.errors import (
     ConcurrentTransactions,
     CoordinatorLoadInProgressError,
     CoordinatorNotAvailableError,
+    CorruptRecordException,
     DuplicateSequenceNumber,
     GroupAuthorizationFailedError,
     InvalidProducerEpoch,
@@ -981,6 +982,21 @@ class TestSender(KafkaIntegrationTestCase):
         await sender.start()
         await asyncio.gather(*futures)
         self.assertEqual(requests, [[0], [1]])
+
+    @run_until_complete
+    async def test_sender_retries_corrupt_message(self):
+        async def respond(partitions):
+            error_type = CorruptRecordException if len(requests) == 1 else NoError
+            return [error_type for _ in partitions]
+
+        sender, ma, requests = await self._setup_limited_sender(300, respond)
+        future = await ma.add_message(
+            TopicPartition(self.topic, 0), None, b"value", timeout=2
+        )
+        await sender.start()
+        metadata = await asyncio.wait_for(future, timeout=5)
+        self.assertEqual(metadata.offset, 0)
+        self.assertEqual(requests, [[0], [0]])
 
     @run_until_complete
     async def test_sender_max_request_size_retry_does_not_starve(self):

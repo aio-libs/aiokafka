@@ -37,6 +37,8 @@ Bugfixes:
 * Map Kafka error code 90 to ``ProducerFenced`` and preserve code 47 in
   ``InvalidProducerEpoch`` while retaining compatibility with existing
   ``ProducerFenced`` handlers.
+* Retry broker-reported record corruption and raise non-retriable
+  ``RecordDecodeError`` for locally detected corruption.
 
 Breaking changes:
 

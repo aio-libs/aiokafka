@@ -1,5 +1,5 @@
 #cython: language_level=3
-from aiokafka.errors import CorruptRecordException
+from aiokafka.record.errors import RecordDecodeError
 
 # VarInt implementation
 
@@ -21,7 +21,7 @@ cdef inline int decode_varint64(
             value |= <uint64_t>byte << shift
             break
         if shift > 63:
-            raise CorruptRecordException("Out of double range")
+            raise RecordDecodeError("Out of double range")
     # Normalize sign
     out_value[0] = <int64_t>(value >> 1) ^ -<int64_t>(value & 1)
     read_pos[0] = pos
@@ -89,7 +89,7 @@ def decode_varint_cython(buffer, pos=0):
     PyObject_GetBuffer(buffer, &buf, PyBUF_SIMPLE)
     try:
         decode_varint64(<char*>buf.buf, &read_pos, &out_value)
-    except CorruptRecordException:
+    except RecordDecodeError:
         raise ValueError("Out of double range")
     finally:
         PyBuffer_Release(&buf)

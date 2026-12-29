@@ -22,7 +22,6 @@
 import struct
 from typing import final
 
-from aiokafka.errors import CorruptRecordException
 from aiokafka.util import NO_EXTENSIONS
 
 from ._protocols import (
@@ -31,6 +30,7 @@ from ._protocols import (
     MemoryRecordsProtocol,
 )
 from .default_records import DefaultRecordBatch
+from .errors import RecordDecodeError
 from .legacy_records import LegacyRecordBatch, _LegacyRecordBatchPy
 
 
@@ -92,7 +92,7 @@ class _MemoryRecordsPy(MemoryRecordsProtocol):
         if next_slice is None:
             return None
         if len(next_slice) < _min_slice:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 "Record size is less than the minimum record overhead "
                 f"({_min_slice - self.LOG_OVERHEAD})"
             )

@@ -285,6 +285,7 @@ class CorruptRecordException(BrokerResponseError):
         "This message has failed its CRC checksum, exceeds the"
         " valid size, or is otherwise corrupt."
     )
+    retriable = True
 
 
 # Backward compatibility

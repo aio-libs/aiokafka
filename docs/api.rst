@@ -125,7 +125,7 @@ will handle those differently. Possible consumer errors include:
 * :exc:`~aiokafka.errors.RecordTooLargeError` - broker has a *MessageSet* larger than
   `max_partition_fetch_bytes`. **async for** - log error, **get*** will
   raise it.
-* :exc:`~aiokafka.errors.InvalidMessageError` - CRC check on MessageSet failed due to connection
+* :exc:`~aiokafka.record.errors.RecordDecodeError` - CRC check on MessageSet failed due to connection
   failure or bug. Always raised. Changed in version ``0.5.0``, before we
   ignored this error in ``async for``.
 
@@ -154,6 +154,9 @@ exceptions in :mod:`aiokafka.errors` and preserve the original exception argumen
     :members:
 
 .. automodule:: aiokafka.consumer.errors
+    :members:
+
+.. automodule:: aiokafka.record.errors
     :members:
 
 

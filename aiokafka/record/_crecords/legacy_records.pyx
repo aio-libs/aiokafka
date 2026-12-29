@@ -5,7 +5,8 @@ from aiokafka.codec import (
     gzip_encode, snappy_encode, lz4_encode,
     gzip_decode, snappy_decode, lz4_decode,
 )
-from aiokafka.errors import CorruptRecordException, UnsupportedCodecError
+from aiokafka.errors import UnsupportedCodecError
+from aiokafka.record.errors import RecordDecodeError
 from zlib import crc32 as py_crc32  # needed for windows macro
 
 from cpython cimport PyObject_GetBuffer, PyBuffer_Release, PyBUF_WRITABLE, \
@@ -131,7 +132,7 @@ cdef class LegacyRecordBatch:
             bytes value
 
         if self._main_record.value is None:
-            raise CorruptRecordException("Value of compressed message is None")
+            raise RecordDecodeError("Value of compressed message is None")
         value = self._main_record.value
 
         _assert_has_codec(compression_type)
@@ -163,7 +164,7 @@ cdef class LegacyRecordBatch:
             length = <Py_ssize_t> hton.unpack_int32(&buf[pos + LENGTH_OFFSET])
             pos += LOG_OVERHEAD + length
         if pos > buffer_len:
-            raise CorruptRecordException("Corrupted compressed message")
+            raise RecordDecodeError("Corrupted compressed message")
         pos -= LOG_OVERHEAD + length
         return hton.unpack_int64(&buf[pos])
 
@@ -172,7 +173,7 @@ cdef class LegacyRecordBatch:
         """ Confirm that the slice is not outside buffer range
         """
         if pos + size > self._buffer.len:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 "Can't read {} bytes from pos {}".format(size, pos))
 
     cdef LegacyRecord _read_record(self, Py_ssize_t* read_pos):

@@ -13,6 +13,7 @@ from aiokafka.errors import ConsumerStoppedError, KafkaTimeoutError, RecordTooLa
 from aiokafka.protocol.fetch import FetchRequest
 from aiokafka.protocol.offset import OffsetRequest
 from aiokafka.record.control_record import ABORT_MARKER, ControlRecord
+from aiokafka.record.errors import RecordDecodeError
 from aiokafka.record.memory_records import MemoryRecords
 from aiokafka.structs import ConsumerRecord, OffsetAndTimestamp, TopicPartition
 from aiokafka.util import cancel_and_wait
@@ -216,7 +217,7 @@ class PartitionRecords:
             if self._check_crcs and not next_batch.validate_crc():
                 # This iterator will be closed after the exception, so we don't
                 # try to drain other batches here. They will be refetched.
-                raise errors.CorruptRecordException(f"Invalid CRC - {tp}")
+                raise RecordDecodeError(f"Invalid CRC - {tp}")
 
             if (
                 self._isolation_level == READ_COMMITTED
