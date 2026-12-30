@@ -13,6 +13,8 @@ New features:
 
 Bugfixes:
 
+* Make concurrent calls to ``AIOKafkaProducer.stop()`` wait for the same shutdown
+  and keep cleanup running if a caller is cancelled (issue #1231).
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
 * Fix a race between partition assignment and unsubscribe that could crash the
