@@ -19,6 +19,8 @@ Bugfixes:
   fetcher and interrupt consumer shutdown.
 * Fix a race between subscribe and unsubscribe that could terminate the consumer
   group coordinator task.
+* Fix the consumer dying when its partitions are reassigned right after it
+  starts. It now starts over with the new assignment (issue #796).
 * Limit the record batches in each produce request to ``max_request_size``, as
   documented. Previously the producer sent every ready batch for a broker in one
   request, which could exceed the broker's ``socket.request.max.bytes``. As in

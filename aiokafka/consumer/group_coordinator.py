@@ -636,6 +636,9 @@ class GroupCoordinator(BaseCoordinator):
             # Ensure active group
             try:
                 await self.ensure_coordinator_known()
+                if not subscription.active:
+                    # The user changed it while we were looking for the coordinator.
+                    continue
                 if auto_assigned and self.need_rejoin(subscription):
                     new_assignment = await self.ensure_active_group(
                         subscription, assignment
