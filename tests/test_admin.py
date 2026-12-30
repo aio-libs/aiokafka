@@ -1,11 +1,20 @@
 import asyncio
+from unittest import mock
+
+import pytest
 
 from aiokafka.admin import AIOKafkaAdminClient, NewPartitions, NewTopic, RecordsToDelete
 from aiokafka.admin.config_resource import ConfigResource, ConfigResourceType
 from aiokafka.consumer import AIOKafkaConsumer
+from aiokafka.errors import NotControllerError
 from aiokafka.producer import AIOKafkaProducer
-from aiokafka.protocol.admin import DescribeGroupsResponse_v3
-from aiokafka.structs import TopicPartition
+from aiokafka.protocol.admin import (
+    CreatePartitionsResponse_v1,
+    CreateTopicsResponse_v3,
+    DeleteTopicsResponse_v3,
+    DescribeGroupsResponse_v3,
+)
+from aiokafka.structs import BrokerMetadata, TopicPartition
 
 from ._testutil import KafkaIntegrationTestCase, kafka_versions, run_until_complete
 
@@ -271,3 +280,58 @@ class TestAdmin(KafkaIntegrationTestCase):
 
         msg = await consumer.getone()
         assert msg.value == b"other-message"
+
+
+@pytest.mark.parametrize(
+    ("method", "argument", "response_type", "error_details"),
+    [
+        ("create_topics", [NewTopic("topic", 1, 1)], CreateTopicsResponse_v3, (None,)),
+        ("delete_topics", ["topic"], DeleteTopicsResponse_v3, ()),
+        (
+            "create_partitions",
+            {"topic": NewPartitions(2)},
+            CreatePartitionsResponse_v1,
+            (None,),
+        ),
+    ],
+)
+async def test_retry_with_new_controller(
+    method, argument, response_type, error_details
+):
+    admin = AIOKafkaAdminClient()
+    cluster = admin._client.cluster
+    cluster.controller = BrokerMetadata(1, "host1", 9092, None)
+
+    async def update_metadata():
+        cluster.controller = BrokerMetadata(2, "host2", 9092, None)
+
+    async def send(node_id, request):
+        error_code = 0 if node_id == 2 else NotControllerError.errno
+        return response_type(0, [("topic", error_code, *error_details)])
+
+    with (
+        mock.patch.object(admin._client, "ready", return_value=True),
+        mock.patch.object(admin._client, "force_metadata_update", update_metadata),
+        mock.patch.object(admin._client, "send", side_effect=send) as send_mock,
+    ):
+        response = await getattr(admin, method)(argument)
+
+    assert [call.args[0] for call in send_mock.await_args_list] == [1, 2]
+    assert response == response_type(0, [("topic", 0, *error_details)])
+
+
+async def test_no_retry_without_new_controller():
+    admin = AIOKafkaAdminClient()
+    cluster = admin._client.cluster
+    cluster.controller = BrokerMetadata(1, "host1", 9092, None)
+    not_controller = DeleteTopicsResponse_v3(0, [("topic", NotControllerError.errno)])
+
+    async def update_metadata():
+        cluster.controller = None
+
+    with (
+        mock.patch.object(admin._client, "ready", return_value=True),
+        mock.patch.object(admin._client, "force_metadata_update", update_metadata),
+        mock.patch.object(admin._client, "send", return_value=not_controller),
+    ):
+        assert await admin.delete_topics(["topic"]) == not_controller
