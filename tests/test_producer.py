@@ -862,3 +862,57 @@ async def test_stop_retries_failed_cleanup():
     assert not producer._closed
     await producer.stop()
     assert producer._closed
+
+
+@pytest.mark.parametrize(
+    "callers, cancelled, rejoin",
+    [(1, 1, False), (2, 2, False), (2, 1, False), (2, 0, False), (1, 1, True)],
+)
+async def test_stop_reports_unobserved_failure_once(caplog, callers, cancelled, rejoin):
+    producer = AIOKafkaProducer()
+    closing = asyncio.Event()
+    fail = asyncio.Event()
+    error = OSError("close failed")
+    loop = asyncio.get_running_loop()
+    reports = []
+    previous = loop.get_exception_handler()
+
+    async def close():
+        closing.set()
+        await fail.wait()
+        raise error
+
+    loop.set_exception_handler(lambda _loop, context: reports.append(context))
+    try:
+        with mock.patch.object(producer.client, "close", side_effect=close):
+            tasks = [asyncio.create_task(producer.stop()) for _ in range(callers)]
+            await asyncio.wait_for(closing.wait(), 1)
+            for task in tasks[:cancelled]:
+                task.cancel()
+            for task in tasks[:cancelled]:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            if rejoin:
+                tasks.append(asyncio.create_task(producer.stop()))
+                await asyncio.sleep(0)
+            fail.set()
+            done, _ = await asyncio.wait([producer._shutdown.task], timeout=1)
+            assert done
+            for task in tasks[cancelled:]:
+                with pytest.raises(OSError, match="close failed"):
+                    await task
+            await asyncio.sleep(0)
+
+        records = [r for r in caplog.records if r.name == "aiokafka.producer.producer"]
+        if len(tasks) == cancelled:
+            assert len(records) == 1
+            assert records[0].levelname == "ERROR"
+            assert records[0].exc_info[1] is error
+        else:
+            assert not records
+        assert not reports
+    finally:
+        fail.set()
+        loop.set_exception_handler(previous)
+        await producer.stop()
+    assert producer._closed
