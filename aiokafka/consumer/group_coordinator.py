@@ -644,6 +644,9 @@ class GroupCoordinator(BaseCoordinator):
                         continue
                     else:
                         assignment = new_assignment
+                elif not subscription.active:
+                    # The user changed it while we were looking for the coordinator.
+                    continue
                 else:
                     assignment = subscription.assignment
 

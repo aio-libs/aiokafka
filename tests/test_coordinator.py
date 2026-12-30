@@ -54,6 +54,44 @@ async def test_coordinator_subscription_lost_before_resuming():
         assert len(subscription._subscription_waiters) == 1
 
 
+async def test_coordinator_reassigned_during_coordinator_lookup():
+    loop = asyncio.get_running_loop()
+    lookup_started = loop.create_future()
+    lookup_result = loop.create_future()
+    active_assignment = loop.create_future()
+
+    async def coordinator_lookup(*args):
+        lookup_started.set_result(None)
+        return await lookup_result
+
+    async def maybe_do_autocommit(assignment):
+        active_assignment.set_result(assignment)
+
+    async with contextlib.AsyncExitStack() as stack:
+        client = AIOKafkaClient(bootstrap_servers=[])
+        stack.push_async_callback(client.close)
+        client.coordinator_lookup = coordinator_lookup
+        client.ready = mock.AsyncMock(return_value=True)
+        subscription = SubscriptionState()
+        subscription.register_fetch_waiters(set())
+        subscription.assign_from_user({TopicPartition("topic", 0)})
+        coordinator = GroupCoordinator(client, subscription)
+        stack.push_async_callback(coordinator.close)
+        coordinator._maybe_do_autocommit = maybe_do_autocommit
+
+        await lookup_started
+        subscription.assign_from_user({TopicPartition("topic", 1)})
+        lookup_result.set_result(0)
+
+        await asyncio.wait(
+            [active_assignment, coordinator._coordination_task],
+            timeout=5,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        coordinator.check_errors()
+        assert active_assignment.result() is subscription.subscription.assignment
+
+
 class RebalanceListenerForTest(ConsumerRebalanceListener):
     def __init__(self):
         self.revoked = []
