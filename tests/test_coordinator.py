@@ -26,6 +26,7 @@ from aiokafka.protocol.group import (
     LeaveGroupRequest,
     SyncGroupResponse_v0,
 )
+from aiokafka.protocol.metadata import MetadataRequest
 from aiokafka.structs import OffsetAndMetadata, TopicPartition
 
 from ._testutil import KafkaIntegrationTestCase, run_until_complete
@@ -52,6 +53,31 @@ async def test_coordinator_subscription_lost_before_resuming():
         await asyncio.sleep(0)
         coordinator.check_errors()
         assert len(subscription._subscription_waiters) == 1
+
+
+async def test_coordinator_deleted_partition_check_skips_unreachable_broker():
+    tp = TopicPartition("topic", 0)
+    asked = []
+
+    async def send(node_id, request):
+        asked.append(node_id)
+        if node_id == 2:
+            raise Errors.NodeNotReadyError()
+        return mock.Mock(
+            topics=[(Errors.UnknownTopicOrPartitionError.errno, "topic", False, [])]
+        )
+
+    async with contextlib.AsyncExitStack() as stack:
+        client = AIOKafkaClient(bootstrap_servers=[])
+        stack.push_async_callback(client.close)
+        client.send = send
+        client.cluster.brokers = lambda: [mock.Mock(nodeId=1), mock.Mock(nodeId=2)]
+        coordinator = GroupCoordinator(client, SubscriptionState())
+        stack.push_async_callback(coordinator.close)
+        coordinator.coordinator_id = 1
+
+        assert await coordinator._any_partition_deleted([tp])
+        assert asked == [2, 1]
 
 
 class RebalanceListenerForTest(ConsumerRebalanceListener):
@@ -483,7 +509,14 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             metadata = mock.Mock(
                 topics=[(Errors.LeaderNotAvailableError.errno, "topic1", False, [])]
             )
-            with mock.patch.object(client, "send", return_value=metadata):
+            _orig_send = client.send
+
+            async def mock_send(node_id, request, **kwargs):
+                if isinstance(request, MetadataRequest):
+                    return metadata
+                return await _orig_send(node_id, request, **kwargs)
+
+            with mock.patch.object(client, "send", mock_send):
                 await coordinator.commit_offsets(assignment, offsets)
             self.assertEqual(commit_error, [])
 
