@@ -560,7 +560,9 @@ class MessageAccumulator:
         if not_retry:
 
             def cb(fut, batch=batch, self=self):
-                self._pending_batches.remove(batch)
+                # A batch moved back to _batches by reenqueue() is no longer in
+                # _pending_batches if it fails before being drained again.
+                self._pending_batches.discard(batch)
 
             batch.future.add_done_callback(cb)
         return batch
