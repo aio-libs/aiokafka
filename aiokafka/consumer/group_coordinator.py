@@ -1022,11 +1022,26 @@ class GroupCoordinator(BaseCoordinator):
             except Errors.KafkaError as err:
                 if not err.retriable:
                     raise
-                else:
-                    # wait backoff and try again
-                    await asyncio.sleep(self._retry_backoff_ms / 1000)
+                # The broker may not know about a new topic yet, so this error
+                # is worth a retry, but not if the topic was deleted.
+                if isinstance(
+                    err, Errors.UnknownTopicOrPartitionError
+                ) and await self._any_partition_deleted(offsets):
+                    raise
+                # wait backoff and try again
+                await asyncio.sleep(self._retry_backoff_ms / 1000)
             else:
                 break
+
+    async def _any_partition_deleted(self, partitions):
+        """Refresh metadata and check if any of the partitions is gone from it"""
+        if not await self._client.force_metadata_update():
+            return False
+        cluster = self._client.cluster
+        return any(
+            tp.partition not in (cluster.partitions_for_topic(tp.topic) or ())
+            for tp in partitions
+        )
 
     async def _do_commit_offsets(self, assignment, offsets):
         # Fast return if nothing to commit

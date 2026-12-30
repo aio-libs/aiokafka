@@ -473,6 +473,11 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             ]
             await coordinator.commit_offsets(assignment, offsets)
 
+            # Unknown topic is retried while the topic is still in metadata
+            commit_error = [Errors.UnknownTopicOrPartitionError, Errors.NoError]
+            await coordinator.commit_offsets(assignment, offsets)
+            self.assertEqual(commit_error, [])
+
             # If rebalance is needed we can't commit offset
             commit_error = Errors.RebalanceInProgressError
             with self.assertRaises(Errors.CommitFailedError):
