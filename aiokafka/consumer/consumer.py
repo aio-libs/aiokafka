@@ -564,6 +564,8 @@ class AIOKafkaConsumer:
             ~aiokafka.errors.CommitFailedError: If membership already changed on broker.
             ~aiokafka.errors.IllegalOperation: If used with ``group_id == None``.
             ~aiokafka.errors.IllegalStateError: If partitions not assigned.
+            ~aiokafka.errors.UnknownTopicOrPartitionError: If a topic or
+                partition was deleted.
             ~aiokafka.errors.KafkaError: If commit failed on broker side. This
                 could be due to invalid offset, too long metadata, authorization
                 failure, etc.
@@ -580,6 +582,11 @@ class AIOKafkaConsumer:
             Will now raise :exc:`~aiokafka.errors.CommitFailedError` in case
             membership changed, as (possibly) this partition is handled by
             another consumer.
+
+        .. versionchanged:: 0.16.0
+
+            Will now raise :exc:`~aiokafka.errors.UnknownTopicOrPartitionError`
+            if a topic or partition was deleted, instead of retrying forever.
 
         .. _kafka-python: https://github.com/dpkp/kafka-python
         """
