@@ -3,6 +3,8 @@ import contextlib
 import re
 from unittest import mock
 
+import pytest
+
 import aiokafka.errors as Errors
 from aiokafka import ConsumerRebalanceListener
 from aiokafka.client import AIOKafkaClient
@@ -54,7 +56,8 @@ async def test_coordinator_subscription_lost_before_resuming():
         assert len(subscription._subscription_waiters) == 1
 
 
-async def test_coordinator_reassigned_during_coordinator_lookup():
+@pytest.mark.parametrize("subscribed", [False, True])
+async def test_coordinator_reassigned_during_coordinator_lookup(subscribed):
     loop = asyncio.get_running_loop()
     lookup_started = loop.create_future()
     lookup_result = loop.create_future()
@@ -74,12 +77,17 @@ async def test_coordinator_reassigned_during_coordinator_lookup():
         client.ready = mock.AsyncMock(return_value=True)
         subscription = SubscriptionState()
         subscription.register_fetch_waiters(set())
-        subscription.assign_from_user({TopicPartition("topic", 0)})
+        if subscribed:
+            subscription.subscribe({"topic"})
+        else:
+            subscription.assign_from_user({TopicPartition("topic", 0)})
         coordinator = GroupCoordinator(client, subscription)
         stack.push_async_callback(coordinator.close)
         coordinator._maybe_do_autocommit = maybe_do_autocommit
 
         await lookup_started
+        if subscribed:
+            subscription.unsubscribe()
         subscription.assign_from_user({TopicPartition("topic", 1)})
         lookup_result.set_result(0)
 
