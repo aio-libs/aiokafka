@@ -2318,3 +2318,30 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
                 await consumer._coordinator.commit_offsets(
                     assignment, {tp: OffsetAndMetadata(1, "")}
                 )
+
+    @run_until_complete
+    async def test_consumer_commit_does_not_recreate_deleted_topic(self):
+        topic = f"deleted-topic-{random_string(10).decode()}"
+        admin = AIOKafkaAdminClient(bootstrap_servers=self.hosts)
+        await admin.start()
+        self.add_cleanup(admin.close)
+        await admin.create_topics([NewTopic(topic, 1, 1)])
+        await self.send_messages(0, [b"before"], topic=topic)
+
+        consumer = AIOKafkaConsumer(
+            group_id=topic, bootstrap_servers=self.hosts, enable_auto_commit=False
+        )
+        tp = TopicPartition(topic, 0)
+        consumer.assign([tp])
+        await consumer.start()
+        self.add_cleanup(consumer.stop)
+        # Fetching from a deleted topic refreshes metadata too, so stop it
+        await consumer._fetcher.close()
+
+        await admin.delete_topics([topic])
+        await asyncio.sleep(1)
+        with self.assertRaises(UnknownTopicOrPartitionError):
+            async with asyncio.timeout(15):
+                await consumer.commit({tp: 1})
+        await asyncio.sleep(1)
+        self.assertNotIn(topic, await admin.list_topics())

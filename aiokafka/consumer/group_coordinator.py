@@ -2,6 +2,7 @@ import asyncio
 import collections
 import copy
 import logging
+import random
 import time
 
 import aiokafka.errors as Errors
@@ -16,6 +17,7 @@ from aiokafka.protocol.group import (
     LeaveGroupRequest,
     SyncGroupRequest,
 )
+from aiokafka.protocol.metadata import MetadataRequest
 from aiokafka.structs import OffsetAndMetadata, TopicPartition
 from aiokafka.util import cancel_and_wait
 
@@ -1034,14 +1036,36 @@ class GroupCoordinator(BaseCoordinator):
                 break
 
     async def _any_partition_deleted(self, partitions):
-        """Refresh metadata and check if any of the partitions is gone from it"""
-        if not await self._client.force_metadata_update():
-            return False
-        cluster = self._client.cluster
-        return any(
-            tp.partition not in (cluster.partitions_for_topic(tp.topic) or ())
-            for tp in partitions
+        """Ask a broker if any of the partitions no longer exists.
+
+        Cached metadata can't tell this: it also misses topics with temporary
+        errors, and refreshing it may create the deleted topic again.
+        """
+        # The coordinator has already answered, so prefer another broker
+        node_ids = [broker.nodeId for broker in self._client.cluster.brokers()]
+        other_ids = [node_id for node_id in node_ids if node_id != self.coordinator_id]
+        node_id = random.choice(other_ids or node_ids)  # noqa: S311
+        request = MetadataRequest(
+            list({tp.topic for tp in partitions}), allow_auto_topic_creation=False
         )
+        try:
+            response = await self._client.send(node_id, request)
+        except Errors.KafkaError as err:
+            log.debug("Failed to check if partitions were deleted: %r", err)
+            return False
+
+        for error_code, topic, *_, topic_partitions in response.topics:
+            error_type = Errors.for_code(error_code)
+            if error_type is Errors.UnknownTopicOrPartitionError:
+                return True
+            if error_type is Errors.NoError:
+                existing = {partition for _, partition, *_ in topic_partitions}
+                if any(
+                    tp.topic == topic and tp.partition not in existing
+                    for tp in partitions
+                ):
+                    return True
+        return False
 
     async def _do_commit_offsets(self, assignment, offsets):
         # Fast return if nothing to commit

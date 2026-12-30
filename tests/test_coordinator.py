@@ -478,6 +478,15 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
             await coordinator.commit_offsets(assignment, offsets)
             self.assertEqual(commit_error, [])
 
+            # A temporary metadata error does not mean the topic was deleted
+            commit_error = [Errors.UnknownTopicOrPartitionError, Errors.NoError]
+            metadata = mock.Mock(
+                topics=[(Errors.LeaderNotAvailableError.errno, "topic1", False, [])]
+            )
+            with mock.patch.object(client, "send", return_value=metadata):
+                await coordinator.commit_offsets(assignment, offsets)
+            self.assertEqual(commit_error, [])
+
             # If rebalance is needed we can't commit offset
             commit_error = Errors.RebalanceInProgressError
             with self.assertRaises(Errors.CommitFailedError):
