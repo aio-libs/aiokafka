@@ -26,6 +26,7 @@ from aiokafka.protocol.group import (
     LeaveGroupRequest,
     SyncGroupResponse_v0,
 )
+from aiokafka.protocol.metadata import MetadataRequest
 from aiokafka.structs import OffsetAndMetadata, TopicPartition
 
 from ._testutil import KafkaIntegrationTestCase, run_until_complete
@@ -52,6 +53,31 @@ async def test_coordinator_subscription_lost_before_resuming():
         await asyncio.sleep(0)
         coordinator.check_errors()
         assert len(subscription._subscription_waiters) == 1
+
+
+async def test_coordinator_missing_partition_check_skips_unreachable_broker():
+    tp = TopicPartition("topic", 0)
+    asked = []
+
+    async def send(node_id, request):
+        asked.append(node_id)
+        if node_id == 2:
+            raise Errors.NodeNotReadyError()
+        return mock.Mock(
+            topics=[(Errors.UnknownTopicOrPartitionError.errno, "topic", False, [])]
+        )
+
+    async with contextlib.AsyncExitStack() as stack:
+        client = AIOKafkaClient(bootstrap_servers=[])
+        stack.push_async_callback(client.close)
+        client.send = send
+        client.cluster.brokers = lambda: [mock.Mock(nodeId=1), mock.Mock(nodeId=2)]
+        coordinator = GroupCoordinator(client, SubscriptionState())
+        stack.push_async_callback(coordinator.close)
+        coordinator.coordinator_id = 1
+
+        assert await coordinator._any_partition_missing([tp])
+        assert asked == [2, 1]
 
 
 class RebalanceListenerForTest(ConsumerRebalanceListener):
@@ -472,6 +498,36 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
                 Errors.NoError,
             ]
             await coordinator.commit_offsets(assignment, offsets)
+
+            # Unknown topic is retried while the topic is still in metadata
+            commit_error = [Errors.UnknownTopicOrPartitionError, Errors.NoError]
+            await coordinator.commit_offsets(assignment, offsets)
+            self.assertEqual(commit_error, [])
+
+            # A temporary metadata error does not mean the topic was deleted
+            commit_error = [Errors.UnknownTopicOrPartitionError, Errors.NoError]
+            metadata = mock.Mock(
+                topics=[(Errors.LeaderNotAvailableError.errno, "topic1", False, [])]
+            )
+            _orig_send = client.send
+
+            async def mock_send(node_id, request, **kwargs):
+                if isinstance(request, MetadataRequest):
+                    return metadata
+                return await _orig_send(node_id, request, **kwargs)
+
+            with mock.patch.object(client, "send", mock_send):
+                await coordinator.commit_offsets(assignment, offsets)
+                self.assertEqual(commit_error, [])
+
+                # Brokers may not know about a new topic yet
+                commit_error = [Errors.UnknownTopicOrPartitionError] * 3
+                commit_error.append(Errors.NoError)
+                metadata.topics = [
+                    (Errors.UnknownTopicOrPartitionError.errno, "topic1", False, [])
+                ]
+                await coordinator.commit_offsets(assignment, offsets)
+                self.assertEqual(commit_error, [])
 
             # If rebalance is needed we can't commit offset
             commit_error = Errors.RebalanceInProgressError

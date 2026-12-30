@@ -2,6 +2,7 @@ import asyncio
 import collections
 import copy
 import logging
+import random
 import time
 
 import aiokafka.errors as Errors
@@ -16,12 +17,17 @@ from aiokafka.protocol.group import (
     LeaveGroupRequest,
     SyncGroupRequest,
 )
+from aiokafka.protocol.metadata import MetadataRequest
 from aiokafka.structs import OffsetAndMetadata, TopicPartition
 from aiokafka.util import cancel_and_wait
 
 log = logging.getLogger(__name__)
 
 UNKNOWN_OFFSET = -1
+
+# How long a partition must be missing before a commit treats it as deleted.
+# Brokers may need some time to learn about a new topic.
+DELETED_PARTITION_TIMEOUT = 5
 
 
 class BaseCoordinator:
@@ -1004,6 +1010,7 @@ class GroupCoordinator(BaseCoordinator):
 
         Raises KafkaError on failure
         """
+        missing_since = None
         while True:
             await self.ensure_coordinator_known()
             try:
@@ -1022,11 +1029,57 @@ class GroupCoordinator(BaseCoordinator):
             except Errors.KafkaError as err:
                 if not err.retriable:
                     raise
+                # Don't retry forever if the topic was deleted
+                if isinstance(
+                    err, Errors.UnknownTopicOrPartitionError
+                ) and await self._any_partition_missing(offsets):
+                    now = time.monotonic()
+                    if missing_since is None:
+                        missing_since = now
+                    elif now - missing_since >= DELETED_PARTITION_TIMEOUT:
+                        raise
                 else:
-                    # wait backoff and try again
-                    await asyncio.sleep(self._retry_backoff_ms / 1000)
+                    missing_since = None
+                # wait backoff and try again
+                await asyncio.sleep(self._retry_backoff_ms / 1000)
             else:
                 break
+
+    async def _any_partition_missing(self, partitions):
+        """Ask a broker if it does not know any of the partitions.
+
+        Cached metadata can't tell this: it also misses topics with temporary
+        errors, and refreshing it may create the deleted topic again.
+        """
+        request = MetadataRequest(
+            list({tp.topic for tp in partitions}), allow_auto_topic_creation=False
+        )
+        # The coordinator has already answered, so leave it for last
+        node_ids = [broker.nodeId for broker in self._client.cluster.brokers()]
+        random.shuffle(node_ids)
+        node_ids.sort(key=lambda node_id: node_id == self.coordinator_id)
+        for node_id in node_ids:
+            try:
+                response = await self._client.send(node_id, request)
+            except Errors.KafkaError as err:
+                log.debug("Failed to get metadata from node %s: %r", node_id, err)
+            else:
+                break
+        else:
+            return False
+
+        for error_code, topic, *_, topic_partitions in response.topics:
+            error_type = Errors.for_code(error_code)
+            if error_type is Errors.UnknownTopicOrPartitionError:
+                return True
+            if error_type is Errors.NoError:
+                existing = {partition for _, partition, *_ in topic_partitions}
+                if any(
+                    tp.topic == topic and tp.partition not in existing
+                    for tp in partitions
+                ):
+                    return True
+        return False
 
     async def _do_commit_offsets(self, assignment, offsets):
         # Fast return if nothing to commit

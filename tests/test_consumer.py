@@ -8,6 +8,7 @@ from unittest import mock
 import pytest
 
 from aiokafka.abc import ConsumerRebalanceListener
+from aiokafka.admin import AIOKafkaAdminClient, NewTopic
 from aiokafka.client import AIOKafkaClient
 from aiokafka.codec import has_gzip, has_lz4, has_snappy, has_zstd
 from aiokafka.consumer import AIOKafkaConsumer, fetcher
@@ -23,6 +24,7 @@ from aiokafka.errors import (
     NoOffsetForPartitionError,
     OffsetOutOfRangeError,
     UnknownError,
+    UnknownTopicOrPartitionError,
 )
 from aiokafka.producer import AIOKafkaProducer
 from aiokafka.record import MemoryRecords
@@ -2259,3 +2261,87 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
             await _wait_mock_count(listener1, 4)
         self.assertEqual(listener1.revoke_mock.call_count, 5)
         self.assertEqual(listener1.assign_mock.call_count, 5)
+
+    async def _consume_two_topics(self, listener=None, **kwargs):
+        """Start a pattern consumer that has read a message from two topics"""
+        prefix = f"deleted-topic-{random_string(10).decode()}"
+        topics = [f"{prefix}-1", f"{prefix}-2"]
+        admin = AIOKafkaAdminClient(bootstrap_servers=self.hosts)
+        await admin.start()
+        self.add_cleanup(admin.close)
+        await admin.create_topics([NewTopic(topic, 1, 1) for topic in topics])
+        for topic in topics:
+            await self.send_messages(0, [b"before"], topic=topic)
+
+        consumer = AIOKafkaConsumer(
+            group_id=prefix,
+            bootstrap_servers=self.hosts,
+            auto_offset_reset="earliest",
+            metadata_max_age_ms=200,
+            **kwargs,
+        )
+        consumer.subscribe(pattern=f"^{prefix}-.*", listener=listener)
+        await consumer.start()
+        self.add_cleanup(consumer.stop)
+        async with asyncio.timeout(15):
+            for _ in topics:
+                await consumer.getone()
+        return admin, consumer, topics
+
+    @run_until_complete
+    async def test_consumer_autocommit_deleted_topic(self):
+        listener = StubRebalanceListener()
+        admin, consumer, (topic, deleted) = await self._consume_two_topics(listener)
+        listener.reset()
+        await admin.delete_topics([deleted])
+
+        # The commit before the rebalance must not block the consumer
+        async with asyncio.timeout(15):
+            assigned = await listener.wait_assign()
+        self.assertEqual(assigned, {TopicPartition(topic, 0)})
+        await self.send_messages(0, [b"after"], topic=topic)
+        async with asyncio.timeout(15):
+            message = await consumer.getone()
+        self.assertEqual(message.value, b"after")
+
+    @run_until_complete
+    async def test_consumer_commit_deleted_topic(self):
+        admin, consumer, (_, deleted) = await self._consume_two_topics(
+            enable_auto_commit=False
+        )
+        tp = TopicPartition(deleted, 0)
+        # Call the coordinator, as a rebalance may drop the assignment first
+        assignment = consumer._subscription.subscription.assignment
+        await admin.delete_topics([deleted])
+        with self.assertRaises(UnknownTopicOrPartitionError):
+            async with asyncio.timeout(15):
+                await consumer._coordinator.commit_offsets(
+                    assignment, {tp: OffsetAndMetadata(1, "")}
+                )
+
+    @run_until_complete
+    async def test_consumer_commit_does_not_recreate_deleted_topic(self):
+        topic = f"deleted-topic-{random_string(10).decode()}"
+        admin = AIOKafkaAdminClient(bootstrap_servers=self.hosts)
+        await admin.start()
+        self.add_cleanup(admin.close)
+        await admin.create_topics([NewTopic(topic, 1, 1)])
+        await self.send_messages(0, [b"before"], topic=topic)
+
+        consumer = AIOKafkaConsumer(
+            group_id=topic, bootstrap_servers=self.hosts, enable_auto_commit=False
+        )
+        tp = TopicPartition(topic, 0)
+        consumer.assign([tp])
+        await consumer.start()
+        self.add_cleanup(consumer.stop)
+        # Fetching from a deleted topic refreshes metadata too, so stop it
+        await consumer._fetcher.close()
+
+        await admin.delete_topics([topic])
+        await asyncio.sleep(1)
+        with self.assertRaises(UnknownTopicOrPartitionError):
+            async with asyncio.timeout(15):
+                await consumer.commit({tp: 1})
+        await asyncio.sleep(1)
+        self.assertNotIn(topic, await admin.list_topics())

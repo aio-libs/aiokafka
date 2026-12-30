@@ -30,6 +30,8 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Fix the consumer hanging while retrying the commit after a topic is deleted
+  (issue #1095).
 
 Breaking changes:
 
