@@ -25,6 +25,10 @@ log = logging.getLogger(__name__)
 
 UNKNOWN_OFFSET = -1
 
+# How long a partition must be missing before a commit treats it as deleted.
+# Brokers may need some time to learn about a new topic.
+DELETED_PARTITION_TIMEOUT = 5
+
 
 class BaseCoordinator:
     def __init__(
@@ -1006,6 +1010,7 @@ class GroupCoordinator(BaseCoordinator):
 
         Raises KafkaError on failure
         """
+        missing_since = None
         while True:
             await self.ensure_coordinator_known()
             try:
@@ -1024,19 +1029,24 @@ class GroupCoordinator(BaseCoordinator):
             except Errors.KafkaError as err:
                 if not err.retriable:
                     raise
-                # The broker may not know about a new topic yet, so this error
-                # is worth a retry, but not if the topic was deleted.
+                # Don't retry forever if the topic was deleted
                 if isinstance(
                     err, Errors.UnknownTopicOrPartitionError
-                ) and await self._any_partition_deleted(offsets):
-                    raise
+                ) and await self._any_partition_missing(offsets):
+                    now = time.monotonic()
+                    if missing_since is None:
+                        missing_since = now
+                    elif now - missing_since >= DELETED_PARTITION_TIMEOUT:
+                        raise
+                else:
+                    missing_since = None
                 # wait backoff and try again
                 await asyncio.sleep(self._retry_backoff_ms / 1000)
             else:
                 break
 
-    async def _any_partition_deleted(self, partitions):
-        """Ask a broker if any of the partitions no longer exists.
+    async def _any_partition_missing(self, partitions):
+        """Ask a broker if it does not know any of the partitions.
 
         Cached metadata can't tell this: it also misses topics with temporary
         errors, and refreshing it may create the deleted topic again.

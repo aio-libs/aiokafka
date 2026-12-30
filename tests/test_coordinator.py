@@ -55,7 +55,7 @@ async def test_coordinator_subscription_lost_before_resuming():
         assert len(subscription._subscription_waiters) == 1
 
 
-async def test_coordinator_deleted_partition_check_skips_unreachable_broker():
+async def test_coordinator_missing_partition_check_skips_unreachable_broker():
     tp = TopicPartition("topic", 0)
     asked = []
 
@@ -76,7 +76,7 @@ async def test_coordinator_deleted_partition_check_skips_unreachable_broker():
         stack.push_async_callback(coordinator.close)
         coordinator.coordinator_id = 1
 
-        assert await coordinator._any_partition_deleted([tp])
+        assert await coordinator._any_partition_missing([tp])
         assert asked == [2, 1]
 
 
@@ -518,7 +518,16 @@ class TestKafkaCoordinatorIntegration(KafkaIntegrationTestCase):
 
             with mock.patch.object(client, "send", mock_send):
                 await coordinator.commit_offsets(assignment, offsets)
-            self.assertEqual(commit_error, [])
+                self.assertEqual(commit_error, [])
+
+                # Brokers may not know about a new topic yet
+                commit_error = [Errors.UnknownTopicOrPartitionError] * 3
+                commit_error.append(Errors.NoError)
+                metadata.topics = [
+                    (Errors.UnknownTopicOrPartitionError.errno, "topic1", False, [])
+                ]
+                await coordinator.commit_offsets(assignment, offsets)
+                self.assertEqual(commit_error, [])
 
             # If rebalance is needed we can't commit offset
             commit_error = Errors.RebalanceInProgressError
