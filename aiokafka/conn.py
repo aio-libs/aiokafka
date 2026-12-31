@@ -779,9 +779,19 @@ class OAuthAuthenticator(BaseSaslAuthenticator):
     def __init__(self, *, sasl_oauth_token_provider):
         self._sasl_oauth_token_provider = sasl_oauth_token_provider
         self._token_sent = False
+        self._error = None
 
     async def step(self, payload):
+        if self._error is not None:
+            # Never accept success after the broker has sent an error challenge.
+            raise Errors.SaslAuthenticationFailed(self._error)
         if self._token_sent:
+            if payload:
+                # RFC 7628 section 3.2.3 requires acknowledging an error challenge
+                # with 0x01 before the broker can finish rejecting authentication.
+                self._error = payload.decode("utf-8", errors="replace")
+                log.debug("OAUTHBEARER token rejected: %s", self._error)
+                return b"\x01", True
             return None
         token = await self._sasl_oauth_token_provider.token()
         token_extensions = self._token_extensions()
