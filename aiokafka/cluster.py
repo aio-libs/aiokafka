@@ -317,12 +317,18 @@ class ClusterMetadata:
         new_metadata.unauthorized_topics = copy.deepcopy(self.unauthorized_topics)
 
         for partition in partitions_to_add:
-            new_metadata._partitions[partition.topic][partition.partition] = partition
+            tp = TopicPartition(partition.topic, partition.partition)
+            previous_leader = new_metadata.leader_for_partition(tp)
+            if previous_leader is not None and previous_leader != -1:
+                assigned = new_metadata._broker_partitions[previous_leader]
+                assigned.discard(tp)
+                if not assigned:
+                    del new_metadata._broker_partitions[previous_leader]
 
+            partitions = new_metadata._partitions.setdefault(partition.topic, {})
+            partitions[partition.partition] = partition
             if partition.leader is not None and partition.leader != -1:
-                new_metadata._broker_partitions[partition.leader].add(
-                    TopicPartition(partition.topic, partition.partition)
-                )
+                new_metadata._broker_partitions[partition.leader].add(tp)
 
         return new_metadata
 
