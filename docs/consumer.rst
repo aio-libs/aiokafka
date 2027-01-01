@@ -168,6 +168,36 @@ Here we process a batch of messages per partition and commit not all consumed
 *offsets*, but only for the partition, we processed.
 
 
+Processing slow batches
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Background heartbeats do not give a consumer unlimited time to process a
+batch. With automatic partition assignment, the consumer can leave its group
+if processing takes longer than ``max_poll_interval_ms`` (five minutes by
+default). Time spent waiting for records inside ``getmany()`` or ``getone()``
+does not count towards this interval.
+
+For example, if a single record takes seven minutes to process, another
+consumer may receive it before the first consumer finishes. The first
+consumer's commit can then fail. Make processing safe to repeat and commit
+only after successful processing.
+
+For the batch loop above, limit the number of records returned by
+``getmany()`` and allow time for the entire batch, including retries and
+commits. If one record can take seven minutes, you might start with::
+
+    consumer = aiokafka.AIOKafkaConsumer(
+        "my_topic",
+        group_id="my_group",
+        enable_auto_commit=False,
+        max_poll_records=1,
+        max_poll_interval_ms=10 * 60 * 1000,
+    )
+
+A longer interval also delays reassignment if processing stalls. Keep the
+event loop responsive so that the heartbeat task can still run.
+
+
 Controlling The Consumer's Position
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
