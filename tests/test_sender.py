@@ -945,3 +945,64 @@ class TestSender(KafkaIntegrationTestCase):
         await asyncio.wait_for(futures[0], timeout=5)
         await asyncio.wait_for(asyncio.gather(*futures), timeout=5)
         self.assertEqual(requests, [[0], [0], [1], [0], [0]])
+
+    @run_until_complete
+    async def test_sender_offset_commit_does_not_overlap_produce(self):
+        sender = await self._setup_sender()
+        tm = sender._txn_manager
+        ma = sender._message_accumulator
+        tp = TopicPartition(self.topic, 0)
+        events = []
+        newer_futures = []
+
+        async def send(node_id, request, **kwargs):
+            if isinstance(request, AddPartitionsToTxnRequest):
+                return AddPartitionsToTxnResponse_v0(
+                    throttle_time_ms=0, errors=[(self.topic, [(0, NoError.errno)])]
+                )
+            if isinstance(request, AddOffsetsToTxnRequest):
+                return AddOffsetsToTxnResponse_v0(
+                    throttle_time_ms=0, error_code=NoError.errno
+                )
+            if isinstance(request, ProduceRequest):
+                events.append("produce sent")
+                await asyncio.sleep(0.1)
+                events.append("produce done")
+                return ProduceResponse_v4(
+                    throttle_time_ms=0,
+                    topics=[(self.topic, [(0, NoError.errno, 0, -1)])],
+                )
+            assert isinstance(request, TxnOffsetCommitRequest)
+            events.append("offset commit sent")
+            # A new batch is ready while the offsets are being committed
+            newer_futures.append(await ma.add_message(tp, None, b"2", timeout=2))
+            await asyncio.sleep(0.1)
+            events.append("offset commit done")
+            return TxnOffsetCommitResponse_v0(
+                throttle_time_ms=0, errors=[("topic", [(0, NoError.errno)])]
+            )
+
+        sender.client.send = send
+        sender._find_coordinator = mock.AsyncMock(return_value=0)
+
+        tm.begin_transaction()
+        tm.maybe_add_partition_to_txn(tp)
+        produced = await ma.add_message(tp, None, b"1", timeout=2)
+        committed = tm.add_offsets_to_txn(
+            {TopicPartition("topic", 0): OffsetAndMetadata(10, "")}, "some_group"
+        )
+        await sender.start()
+
+        await asyncio.wait_for(asyncio.gather(produced, committed), timeout=5)
+        await asyncio.wait_for(newer_futures[0], timeout=5)
+        self.assertEqual(
+            events,
+            [
+                "produce sent",
+                "produce done",
+                "offset commit sent",
+                "offset commit done",
+                "produce sent",
+                "produce done",
+            ],
+        )
