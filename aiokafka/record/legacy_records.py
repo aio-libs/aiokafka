@@ -17,7 +17,7 @@ from aiokafka.codec import (
     snappy_decode,
     snappy_encode,
 )
-from aiokafka.errors import CorruptRecordException, UnsupportedCodecError
+from aiokafka.errors import UnsupportedCodecError
 from aiokafka.util import NO_EXTENSIONS
 
 from ._protocols import (
@@ -26,6 +26,7 @@ from ._protocols import (
     LegacyRecordMetadataProtocol,
     LegacyRecordProtocol,
 )
+from .errors import RecordDecodeError
 
 if sys.version_info >= (3, 12):
     from collections.abc import Buffer
@@ -165,7 +166,7 @@ class _LegacyRecordBatchPy(LegacyRecordBase, LegacyRecordBatchProtocol):
         value_size = struct.unpack_from(">i", self._buffer, pos)[0]
         pos += self.VALUE_LENGTH
         if value_size == -1:
-            raise CorruptRecordException("Value of compressed message is None")
+            raise RecordDecodeError("Value of compressed message is None")
         else:
             data = self._buffer[pos : pos + value_size]
 

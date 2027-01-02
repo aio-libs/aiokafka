@@ -19,7 +19,7 @@ Local State consumer:
 
     import asyncio
     from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener
-    from aiokafka.errors import OffsetOutOfRangeError
+    from aiokafka.consumer.errors import OffsetOutOfRangeError
 
 
     import json
@@ -129,7 +129,7 @@ Local State consumer:
                 except OffsetOutOfRangeError as err:
                     # This means that saved file is outdated and should be
                     # discarded
-                    tps = err.args[0].keys()
+                    tps = err.offsets.keys()
                     local_state.discard_state(tps)
                     await consumer.seek_to_beginning(*tps)
                     continue
@@ -156,7 +156,7 @@ There are several points of interest in this example:
     rebalances. After rebalances we load them from the same files. It's a kind
     of cache to avoid re-reading all messages.
   * We control offset reset policy manually by setting
-    ``auto_offset_reset="none"``. We need it to catch :exc:`~.errors.OffsetOutOfRangeError`
+    ``auto_offset_reset="none"``. We need it to catch :exc:`~aiokafka.consumer.errors.OffsetOutOfRangeError`
     so we can clear cache if files were old and such offsets don't exist
     anymore in Kafka.
   * As we count ``keys`` here, those will always be partitioned to the same

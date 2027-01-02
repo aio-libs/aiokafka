@@ -26,6 +26,7 @@ from aiokafka.errors import (
 )
 from aiokafka.producer import AIOKafkaProducer
 from aiokafka.record import MemoryRecords
+from aiokafka.record.errors import RecordDecodeError
 from aiokafka.structs import OffsetAndMetadata, OffsetAndTimestamp, TopicPartition
 
 from ._testutil import (
@@ -1694,8 +1695,9 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
             await self.send_messages(0, [0])
 
             # We should be able to continue if next time we get normal record
-            with self.assertRaises(CorruptRecordException):
+            with self.assertRaises(CorruptRecordException) as cm:
                 await consumer.getone()
+            self.assertIsInstance(cm.exception, RecordDecodeError)
 
             # All other calls should succeed
             res = await consumer.getmany(timeout_ms=2000)
@@ -1876,7 +1878,7 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         self.add_cleanup(consumer.stop)
 
         with mock.patch.object(consumer._coordinator, "_do_heartbeat") as m:
-            m.side_effect = UnknownError
+            m.side_effect = UnknownError()
 
             consumer.subscribe([self.topic])  # Force join error
             with self.assertRaises(KafkaError):
@@ -1900,7 +1902,7 @@ class TestConsumerIntegration(KafkaIntegrationTestCase):
         self.add_cleanup(consumer.stop)
 
         with mock.patch.object(consumer._coordinator, "_do_fetch_commit_offsets") as m:
-            m.side_effect = UnknownError
+            m.side_effect = UnknownError()
 
             consumer.subscribe([self.topic])  # Force join error
             subscription = consumer._subscription.subscription

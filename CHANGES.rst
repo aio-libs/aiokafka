@@ -10,6 +10,7 @@ New features:
 * Introduce ``ProducerListener`` in ``aiokafka.listeners`` and allow multiple
   producer event listeners through ``listeners=[...]``. Preserve batch callback
   arguments and synchronous delivery (pr #1213 by @Gleb-Shipilov).
+* Expose structured data on authorization and consumer offset exceptions.
 
 Bugfixes:
 
@@ -30,6 +31,20 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
+* Preserve unrecognized broker error codes in ``UnrecognizedBrokerError``.
+* Map Kafka error code 13 to a retriable ``NetworkException`` and retain
+  ``StaleLeaderEpochCodeError`` as an alias (issue #1093).
+* Map Kafka error code 90 to ``ProducerFenced`` and preserve code 47 in
+  ``InvalidProducerEpoch`` while retaining compatibility with existing
+  ``ProducerFenced`` handlers.
+* Retry broker-reported record corruption and raise non-retriable
+  ``RecordDecodeError`` for locally detected corruption.
+* Make ``ReplicaNotAvailableError``, ``ConcurrentTransactions``,
+  ``FetchSessionIdNotFound``, ``InvalidFetchSessionEpoch`` and ``ListenerNotFound``
+  retriable, with metadata refresh required for unavailable replicas and missing
+  listeners.
+* Fix metadata refresh on invalid metadata errors after produce batch expiry or
+  during offset reset, and on replica or storage errors in fetch responses.
 
 Breaking changes:
 

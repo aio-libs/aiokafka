@@ -342,6 +342,31 @@ class TestKafkaProducerIntegration(KafkaIntegrationTestCase):
                 future = await producer.send(self.topic, b"text1", partition=0)
                 await future
 
+        original_send = producer.client.send
+
+        async def mocked_send_after_expiry(nodeid, req, **kwargs):
+            if not isinstance(req, ProduceRequest):
+                return await original_send(nodeid, req, **kwargs)
+            # Let the batch expire before returning an invalid metadata error.
+            await asyncio.sleep(0.5)
+            return ProduceResponse_v0(
+                [(self.topic, [(0, NotLeaderForPartitionError.errno, 0)])]
+            )
+
+        with (
+            mock.patch.object(
+                producer.client, "send", side_effect=mocked_send_after_expiry
+            ),
+            mock.patch.object(
+                producer.client,
+                "force_metadata_update",
+                wraps=producer.client.force_metadata_update,
+            ) as update,
+        ):
+            with self.assertRaises(NotLeaderForPartitionError):
+                await producer.send_and_wait(self.topic, b"text1", partition=0)
+            update.assert_called_once_with()
+
     @run_until_complete
     async def test_producer_send_batch(self):
         key = b"test key"

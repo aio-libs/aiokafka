@@ -1,6 +1,6 @@
 import asyncio
 from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener
-from aiokafka.errors import OffsetOutOfRangeError
+from aiokafka.consumer.errors import OffsetOutOfRangeError
 
 
 import json
@@ -110,7 +110,7 @@ async def consume():
             except OffsetOutOfRangeError as err:
                 # This means that saved file is outdated and should be
                 # discarded
-                tps = err.args[0].keys()
+                tps = err.offsets.keys()
                 local_state.discard_state(tps)
                 await consumer.seek_to_beginning(*tps)
                 continue

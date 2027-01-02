@@ -11,7 +11,7 @@ import logging
 import time
 from unittest import mock
 
-from aiokafka import errors as Errors
+from aiokafka import errors
 from aiokafka.consumer.fetcher import Fetcher
 from aiokafka.protocol.fetch import (
     FetchRequest,
@@ -472,7 +472,7 @@ class TestTransportFailureEviction:
 
         # Simulate a transport failure when sending to follower 7.
         fetcher._client.send = mock.AsyncMock(
-            side_effect=Errors.KafkaConnectionError("boom")
+            side_effect=errors.KafkaConnectionError("boom")
         )
 
         # Sleep is awaited inside the error path; make it instant.
@@ -502,7 +502,7 @@ class TestTransportFailureEviction:
         fetcher._update_preferred_read_replica(tp_b, 7)
 
         fetcher._client.send = mock.AsyncMock(
-            side_effect=Errors.KafkaConnectionError("boom")
+            side_effect=errors.KafkaConnectionError("boom")
         )
 
         with mock.patch.object(asyncio, "sleep", mock.AsyncMock()):

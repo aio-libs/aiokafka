@@ -72,7 +72,7 @@ from aiokafka.codec import (
     zstd_decode,
     zstd_encode,
 )
-from aiokafka.errors import CorruptRecordException, UnsupportedCodecError
+from aiokafka.errors import UnsupportedCodecError
 from aiokafka.util import NO_EXTENSIONS
 
 from ._protocols import (
@@ -81,6 +81,7 @@ from ._protocols import (
     DefaultRecordMetadataProtocol,
     DefaultRecordProtocol,
 )
+from .errors import RecordDecodeError
 from .util import calc_crc32c, decode_varint, encode_varint, size_of_varint
 
 if sys.version_info >= (3, 12):
@@ -288,7 +289,7 @@ class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
 
         header_count, pos = decode_varint(buffer, pos)
         if header_count < 0:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 f"Found invalid number of record headers {header_count}"
             )
         headers: list[tuple[str, bytes | None]] = []
@@ -296,9 +297,7 @@ class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
             # Header key is of type String, that can't be None
             h_key_len, pos = decode_varint(buffer, pos)
             if h_key_len < 0:
-                raise CorruptRecordException(
-                    f"Invalid negative header key size {h_key_len}"
-                )
+                raise RecordDecodeError(f"Invalid negative header key size {h_key_len}")
             h_key = buffer[pos : pos + h_key_len].decode("utf-8")
             pos += h_key_len
 
@@ -315,7 +314,7 @@ class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
 
         # validate whether we have read all header bytes in the current record
         if pos - start_pos != length:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 f"Invalid record size: expected to read {length} bytes in record "
                 f"payload, but instead read {pos - start_pos}"
             )
@@ -332,7 +331,7 @@ class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
     def __next__(self) -> "_DefaultRecordPy":
         if self._next_record_index >= self._num_records:
             if self._pos != len(self._buffer):
-                raise CorruptRecordException(
+                raise RecordDecodeError(
                     f"{len(self._buffer) - self._pos}"
                     " unconsumed bytes after all records consumed"
                 )
@@ -340,9 +339,7 @@ class _DefaultRecordBatchPy(DefaultRecordBase, DefaultRecordBatchProtocol):
         try:
             msg = self._read_msg()
         except (ValueError, IndexError) as err:
-            raise CorruptRecordException(
-                f"Found invalid record structure: {err!r}"
-            ) from err
+            raise RecordDecodeError(f"Found invalid record structure: {err!r}") from err
         else:
             self._next_record_index += 1
         return msg

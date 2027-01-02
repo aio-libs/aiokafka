@@ -2,10 +2,12 @@ import asyncio
 from unittest import mock
 
 from aiokafka.client import AIOKafkaClient, ConnectionGroup, CoordinationType
+from aiokafka.client import errors as client_errors
 from aiokafka.errors import (
     ConcurrentTransactions,
     CoordinatorLoadInProgressError,
     CoordinatorNotAvailableError,
+    CorruptRecordException,
     DuplicateSequenceNumber,
     GroupAuthorizationFailedError,
     InvalidProducerEpoch,
@@ -23,6 +25,7 @@ from aiokafka.errors import (
     TransactionalIdAuthorizationFailed,
     UnknownError,
     UnknownTopicOrPartitionError,
+    UnrecognizedBrokerError,
 )
 from aiokafka.producer.message_accumulator import MessageAccumulator
 from aiokafka.producer.sender import (
@@ -186,7 +189,7 @@ class TestSender(KafkaIntegrationTestCase):
 
         # On error
         sender._coordinator_dead(CoordinationType.TRANSACTION)
-        sender.client.coordinator_lookup.side_effect = UnknownError
+        sender.client.coordinator_lookup.side_effect = UnknownError()
         with self.assertRaises(KafkaError):
             await sender._find_coordinator(
                 coordinator_type=CoordinationType.TRANSACTION, coordinator_key="key"
@@ -297,6 +300,18 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             self.assertEqual(sender._txn_manager.producer_id, -1)
             self.assertEqual(sender._txn_manager.producer_epoch, -1)
+
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = InitProducerIdResponse_v0(
+                throttle_time_ms=300,
+                error_code=error_type.errno,
+                producer_id=17,
+                producer_epoch=1,
+            )
+            with self.assertRaises(ProducerFenced) as cm:
+                init_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
 
         # Handle unknown error
         cls = InitProducerIdResponse_v0
@@ -440,10 +455,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.partition_added.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.partition_added.assert_not_called()
 
         for error_type in [InvalidProducerIdMapping, InvalidTxnState]:
@@ -463,7 +481,10 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TransactionalIdAuthorizationFailed) as cm:
             add_handler.handle_response(resp)
         tm.partition_added.assert_not_called()
-        self.assertEqual(cm.exception.args[0], "test_tid")
+        assert isinstance(
+            cm.exception, client_errors.TransactionalIdAuthorizationFailed
+        )
+        self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # TopicAuthorizationFailedError case
         resp = create_response(OperationNotAttempted)
@@ -478,6 +499,10 @@ class TestSender(KafkaIntegrationTestCase):
         self.assertIsNone(backoff)
         tm.partition_added.assert_not_called()
         self.assertEqual(tm.state, TransactionState.ABORTABLE_ERROR)
+        with self.assertRaises(TopicAuthorizationFailedError) as cm:
+            tm.committing_transaction()
+        assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
+        self.assertEqual(cm.exception.unauthorized_topics, {"topic", "topic2"})
 
     @run_until_complete
     async def test_sender__do_add_offsets_to_txn_create(self):
@@ -543,10 +568,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.consumer_group_added.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.consumer_group_added.assert_not_called()
 
         for error_type in [InvalidTxnState]:
@@ -566,7 +594,10 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TransactionalIdAuthorizationFailed) as cm:
             add_handler.handle_response(resp)
         tm.consumer_group_added.assert_not_called()
-        self.assertEqual(cm.exception.args[0], "test_tid")
+        assert isinstance(
+            cm.exception, client_errors.TransactionalIdAuthorizationFailed
+        )
+        self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # Handle group error
         self.assertNotEqual(tm.state, TransactionState.ABORTABLE_ERROR)
@@ -669,10 +700,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.offset_committed.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.offset_committed.assert_not_called()
 
         # TransactionalIdAuthorizationFailed case
@@ -680,7 +714,10 @@ class TestSender(KafkaIntegrationTestCase):
         with self.assertRaises(TransactionalIdAuthorizationFailed) as cm:
             add_handler.handle_response(resp)
         tm.offset_committed.assert_not_called()
-        self.assertEqual(cm.exception.args[0], "test_tid")
+        assert isinstance(
+            cm.exception, client_errors.TransactionalIdAuthorizationFailed
+        )
+        self.assertEqual(cm.exception.transactional_id, "test_tid")
 
         # Handle unknown error
         resp = create_response(UnknownError)
@@ -696,7 +733,8 @@ class TestSender(KafkaIntegrationTestCase):
         tm.offset_committed.assert_not_called()
         with self.assertRaises(GroupAuthorizationFailedError) as cm:
             tm.committing_transaction()
-        self.assertEqual(cm.exception.args[0], "some_group")
+        assert isinstance(cm.exception, client_errors.GroupAuthorizationFailedError)
+        self.assertEqual(cm.exception.group_id, "some_group")
         self.assertEqual(tm.state, TransactionState.ABORTABLE_ERROR)
 
     @run_until_complete
@@ -760,10 +798,13 @@ class TestSender(KafkaIntegrationTestCase):
             self.assertEqual(backoff, 0.1)
             tm.complete_transaction.assert_not_called()
 
-        # ProducerFenced case
-        resp = create_response(InvalidProducerEpoch)
-        with self.assertRaises(ProducerFenced):
-            add_handler.handle_response(resp)
+        # Both fencing responses are catchable as ProducerFenced.
+        for error_type in (InvalidProducerEpoch, ProducerFenced):
+            resp = create_response(error_type)
+            with self.assertRaises(ProducerFenced) as cm:
+                add_handler.handle_response(resp)
+            self.assertIsInstance(cm.exception, error_type)
+            self.assertEqual(cm.exception.errno, error_type.errno)
         tm.complete_transaction.assert_not_called()
 
         for error_type in [InvalidTxnState]:
@@ -844,14 +885,39 @@ class TestSender(KafkaIntegrationTestCase):
         batch_mock.failure.assert_not_called()
         self.assertEqual(send_handler._to_reenqueue, [])
 
-        batch_mock.reset_mock()
-
-        # Special case for InvalidProducerEpoch
-        resp = create_response(InvalidProducerEpoch)
-        send_handler.handle_response(resp)
-        batch_mock.done.assert_not_called()
-        self.assertNotEqual(batch_mock.failure.call_count, 0)
-        self.assertEqual(send_handler._to_reenqueue, [])
+        # Check the exceptions delivered to actual message futures.
+        tp = TopicPartition(self.topic, 0)
+        accumulator = sender._message_accumulator
+        for error_code, error_type in (
+            (32767, UnrecognizedBrokerError),
+            (TopicAuthorizationFailedError.errno, TopicAuthorizationFailedError),
+            (InvalidProducerEpoch.errno, InvalidProducerEpoch),
+            (ProducerFenced.errno, ProducerFenced),
+        ):
+            future = await accumulator.add_message(tp, None, b"value", timeout=1)
+            batches, _ = accumulator.drain_by_nodes(ignore_nodes=[])
+            (node_batches,) = batches.values()
+            send_handler = SendProduceReqHandler(sender, node_batches)
+            response = ProduceResponse_v4(
+                throttle_time_ms=300,
+                topics=[(tp.topic, [(0, error_code, 0, -1)])],
+            )
+            send_handler.handle_response(response)
+            self.assertEqual(send_handler._to_reenqueue, [])
+            with self.assertRaises(error_type) as cm:
+                await future
+            self.assertEqual(cm.exception.errno, error_code)
+            if error_code == TopicAuthorizationFailedError.errno:
+                self.assertIsInstance(
+                    cm.exception, client_errors.TopicAuthorizationFailedError
+                )
+                self.assertEqual(cm.exception.unauthorized_topics, {tp.topic})
+            elif error_code == InvalidProducerEpoch.errno:
+                self.assertIsInstance(cm.exception, ProducerFenced)
+            elif error_code == ProducerFenced.errno:
+                self.assertIs(type(cm.exception), ProducerFenced)
+            else:
+                self.assertIsInstance(cm.exception, UnknownError)
 
     async def _setup_limited_sender(self, max_request_size, respond):
         """Start a sender whose produce requests are answered by
@@ -916,6 +982,21 @@ class TestSender(KafkaIntegrationTestCase):
         await sender.start()
         await asyncio.gather(*futures)
         self.assertEqual(requests, [[0], [1]])
+
+    @run_until_complete
+    async def test_sender_retries_corrupt_message(self):
+        async def respond(partitions):
+            error_type = CorruptRecordException if len(requests) == 1 else NoError
+            return [error_type for _ in partitions]
+
+        sender, ma, requests = await self._setup_limited_sender(300, respond)
+        future = await ma.add_message(
+            TopicPartition(self.topic, 0), None, b"value", timeout=2
+        )
+        await sender.start()
+        metadata = await asyncio.wait_for(future, timeout=5)
+        self.assertEqual(metadata.offset, 0)
+        self.assertEqual(requests, [[0], [0]])
 
     @run_until_complete
     async def test_sender_max_request_size_retry_does_not_starve(self):

@@ -20,7 +20,7 @@
 # So we can iterate over batches just by knowing offsets of Length. Magic is
 # used to construct the correct class for Batch itself.
 
-from aiokafka.errors import CorruptRecordException
+from aiokafka.record.errors import RecordDecodeError
 
 from .default_records cimport DefaultRecordBatch
 from .legacy_records cimport LegacyRecordBatch
@@ -71,7 +71,7 @@ cdef class MemoryRecords:
         length = <Py_ssize_t> hton.unpack_int32(&buf[pos + LENGTH_OFFSET])
 
         if length < RECORD_OVERHEAD_V0:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 "Record size is less than the minimum record overhead "
                 "({})".format(RECORD_OVERHEAD_V0))
 
