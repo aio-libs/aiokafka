@@ -79,11 +79,6 @@ Documentation
 
 https://aiokafka.readthedocs.io/
 
-To build the documentation locally, use a Python 3.14 virtual environment::
-
-    pip install -r requirements-docs.txt
-    make -C docs html
-
 
 Running tests
 -------------
