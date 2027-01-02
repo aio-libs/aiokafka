@@ -10,13 +10,19 @@ on:
   schedule:
     - cron: '36 22 * * 0'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
 jobs:
   analyze:
     name: Analyze
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
+      security-events: write  # Upload CodeQL analysis results
 
     strategy:
       fail-fast: false
