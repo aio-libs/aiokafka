@@ -1,5 +1,4 @@
 Sphinx==9.2.0
 sphinxcontrib-spelling==9.1.0
-docutils==0.23.2
 alabaster==1.0.0
 -e .
