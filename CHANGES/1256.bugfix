@@ -1,0 +1,1 @@
+Fix ``ClusterMetadata.with_partitions()`` failing on new topics and retaining stale broker assignments when a partition changes or loses its leader.
