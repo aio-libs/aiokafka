@@ -31,7 +31,6 @@ jobs:
         cache: pip  # zizmor: ignore[cache-poisoning]
         cache-dependency-path: |
           requirements-ci.txt
-          requirements-docs.txt
           pyproject.toml
 
     - name: Install system dependencies
@@ -56,6 +55,15 @@ jobs:
     - name: Check readme for package
       run: |
         make check-readme
+
+    - name: Set up Python for documentation
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      with:
+        python-version: "3.14"
+        cache: pip  # zizmor: ignore[cache-poisoning]
+        cache-dependency-path: |
+          requirements-docs.txt
+          pyproject.toml
 
     - name: Build doc
       run: |
