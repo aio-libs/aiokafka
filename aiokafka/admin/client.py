@@ -539,6 +539,12 @@ class AIOKafkaAdminClient:
         if group_coordinator_id is None:
             group_coordinator_id = await self.find_coordinator(group_id)
         response = await self._send_request(request, group_coordinator_id)
+        # OffsetFetch v2 added a top-level error, even when topics is empty.
+        group_error = getattr(response, "error_code", 0)
+        if group_error:
+            raise exception_for_code(
+                group_error, f"Unable to get offsets for group {group_id}"
+            )
         response_dict = {}
         for topic, partitions in response.topics:
             for partition, offset, metadata, error_code in partitions:

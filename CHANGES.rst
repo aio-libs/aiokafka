@@ -20,6 +20,8 @@ Bugfixes:
   fetcher and interrupt consumer shutdown.
 * Fix a race between subscribe and unsubscribe that could terminate the consumer
   group coordinator task.
+* Raise coordinator errors in ``AIOKafkaAdminClient.list_consumer_group_offsets()``
+  instead of returning an empty mapping (pr #1242).
 * Fix the type annotation of ``ConsumerRecord.headers`` to allow ``None`` as a
   header value (pr #1247).
 * Limit the record batches in each produce request to ``max_request_size``, as

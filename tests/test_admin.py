@@ -6,10 +6,18 @@ import pytest
 from aiokafka.admin import AIOKafkaAdminClient, NewPartitions, NewTopic, RecordsToDelete
 from aiokafka.admin.config_resource import ConfigResource, ConfigResourceType
 from aiokafka.consumer import AIOKafkaConsumer
-from aiokafka.errors import UnrecognizedBrokerError
+from aiokafka.errors import (
+    GroupLoadInProgressError,
+    NotCoordinatorForGroupError,
+    UnrecognizedBrokerError,
+)
 from aiokafka.producer import AIOKafkaProducer
 from aiokafka.protocol.admin import DescribeGroupsResponse_v3
-from aiokafka.protocol.commit import OffsetFetchResponse_v0
+from aiokafka.protocol.commit import (
+    OffsetFetchResponse_v0,
+    OffsetFetchResponse_v2,
+    OffsetFetchResponse_v3,
+)
 from aiokafka.structs import TopicPartition
 
 from ._testutil import KafkaIntegrationTestCase, kafka_versions, run_until_complete
@@ -25,6 +33,25 @@ async def test_list_consumer_group_offsets_partition_error():
         ):
             await admin.list_consumer_group_offsets("group", group_coordinator_id=0)
         assert caught.value.errno == 32767
+    finally:
+        await admin.close()
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_error"),
+    [
+        (OffsetFetchResponse_v2([], 14), GroupLoadInProgressError),
+        (OffsetFetchResponse_v3(0, [], 16), NotCoordinatorForGroupError),
+    ],
+)
+async def test_list_consumer_group_offsets_coordinator_error(response, expected_error):
+    admin = AIOKafkaAdminClient(bootstrap_servers=[])
+    try:
+        with (
+            mock.patch.object(admin._client, "send", return_value=response),
+            pytest.raises(expected_error),
+        ):
+            await admin.list_consumer_group_offsets("group", group_coordinator_id=0)
     finally:
         await admin.close()
 
