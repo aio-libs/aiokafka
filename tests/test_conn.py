@@ -13,6 +13,7 @@ from aiokafka.errors import (
     KafkaConnectionError,
     NoError,
     UnknownError,
+    UnrecognizedBrokerError,
     UnsupportedSaslMechanismError,
 )
 from aiokafka.protocol.admin import (
@@ -293,6 +294,8 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
         conn.close()
         self.assertFalse(conn.connected())
 
+    # TODO: Move the SASL handshake tests to serverless tests; they do not
+    # require a running Kafka broker.
     @run_until_complete
     async def test__do_sasl_handshake_v0(self):
         host, port = self.kafka_host, self.kafka_port
@@ -304,15 +307,16 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
             sasl_mechanism="PLAIN",
             sasl_plain_username="admin",
             sasl_plain_password="123",
+            security_protocol="SASL_PLAINTEXT",
         )
-        conn.close = close_mock = mock.MagicMock()
+        conn.close = close_mock = mock.create_autospec(conn.close, spec_set=True)
 
         supported_mechanisms = ["PLAIN"]
-        error_class = NoError
+        error_code = NoError.errno
 
         async def mock_send(request, expect_response=True):
             return SaslHandShakeResponse_v0(
-                error_code=error_class.errno, enabled_mechanisms=supported_mechanisms
+                error_code=error_code, enabled_mechanisms=supported_mechanisms
             )
 
         async def mock_sasl_send(payload, expect_response):
@@ -328,12 +332,22 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
             await conn._do_sasl_handshake()
         self.assertTrue(close_mock.call_count)
 
-        error_class = UnknownError
-        close_mock.reset()
-
-        with self.assertRaises(UnknownError):
-            await conn._do_sasl_handshake()
-        self.assertTrue(close_mock.call_count)
+        for error_code, error_type in (
+            (UnsupportedSaslMechanismError.errno, UnsupportedSaslMechanismError),
+            (IllegalSaslStateError.errno, IllegalSaslStateError),
+            (UnknownError.errno, UnknownError),
+            (32767, UnrecognizedBrokerError),
+        ):
+            close_mock.reset_mock()
+            with self.assertRaises(error_type) as cm:
+                await conn._do_sasl_handshake()
+            self.assertEqual(cm.exception.errno, error_code)
+            message = str(cm.exception)
+            self.assertIn(f"{host}:{port}", message)
+            self.assertIn("SASL_PLAINTEXT", message)
+            self.assertIn("client mechanism 'PLAIN'", message)
+            self.assertIn("enabled mechanisms are ['GSSAPI']", message)
+            self.assertIs(close_mock.call_args.kwargs["exc"], cm.exception)
 
     @run_until_complete
     async def test__do_sasl_handshake_v1(self):
@@ -348,11 +362,12 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
             sasl_plain_password="123",
             security_protocol="SASL_PLAINTEXT",
         )
-        conn.close = close_mock = mock.MagicMock()
+        conn.close = close_mock = mock.create_autospec(conn.close, spec_set=True)
 
         supported_mechanisms = ["PLAIN"]
         error_class = NoError
-        auth_error_class = NoError
+        auth_error_code = NoError.errno
+        error_message = ""
 
         async def mock_send(request, expect_response=True):
             if request.API_KEY == SaslHandShakeRequest.API_KEY:
@@ -367,8 +382,8 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
             else:
                 assert request.API_KEY == SaslAuthenticateRequest.API_KEY
                 return SaslAuthenticateResponse_v0(
-                    error_code=auth_error_class.errno,
-                    error_message="",
+                    error_code=auth_error_code,
+                    error_message=error_message,
                     sasl_auth_bytes=b"",
                 )
 
@@ -382,16 +397,22 @@ class ConnIntegrationTest(KafkaIntegrationTestCase):
         self.assertTrue(close_mock.call_count)
         supported_mechanisms = ["PLAIN"]
 
-        auth_error_class = IllegalSaslStateError
-        close_mock.reset()
+        for auth_error_code, error_type, error_message in (
+            (IllegalSaslStateError.errno, IllegalSaslStateError, ""),
+            (32767, UnrecognizedBrokerError, None),
+            (32767, UnrecognizedBrokerError, "Authentication failed"),
+        ):
+            close_mock.reset_mock()
+            with self.assertRaises(error_type) as cm:
+                await conn._do_sasl_handshake()
+            self.assertEqual(cm.exception.errno, auth_error_code)
+            if error_message:
+                self.assertIn(error_message, str(cm.exception))
+            self.assertIs(close_mock.call_args.kwargs["exc"], cm.exception)
 
-        with self.assertRaises(IllegalSaslStateError):
-            await conn._do_sasl_handshake()
-        self.assertTrue(close_mock.call_count)
-        auth_error_class = NoError
-
+        auth_error_code = NoError.errno
         error_class = UnknownError
-        close_mock.reset()
+        close_mock.reset_mock()
 
         with self.assertRaises(UnknownError):
             await conn._do_sasl_handshake()

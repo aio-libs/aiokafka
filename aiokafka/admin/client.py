@@ -13,7 +13,7 @@ from aiokafka.errors import (
     LeaderNotAvailableError,
     NotControllerError,
     NotLeaderForPartitionError,
-    for_code,
+    exception_for_code,
 )
 from aiokafka.protocol.admin import (
     AlterConfigsRequest,
@@ -388,8 +388,9 @@ class AIOKafkaAdminClient:
         resp = await self._send_to_controller(req)
         for topic, code, message in resp.topic_errors:
             if code:
-                err_cls = for_code(code)
-                raise err_cls(f"Could not create partitions for {topic}: {message}")
+                raise exception_for_code(
+                    code, f"Could not create partitions for {topic}: {message}"
+                )
         return resp
 
     async def describe_consumer_groups(
@@ -472,7 +473,9 @@ class AIOKafkaAdminClient:
                 broker_id,
             )
             if response.error_code:
-                raise for_code(response.error_code)("Error listing consumer groups")
+                raise exception_for_code(
+                    response.error_code, "Error listing consumer groups"
+                )
             consumer_groups.update(response.groups)
         return list(consumer_groups)
 
@@ -489,8 +492,9 @@ class AIOKafkaAdminClient:
         request = FindCoordinatorRequest(group_id, coordinator_type)
         response = await self._send_request(request)
         if response.error_code:
-            err = for_code(response.error_code)
-            raise err(f"Unable to get coordinator id for {group_id}")
+            raise exception_for_code(
+                response.error_code, f"Unable to get coordinator id for {group_id}"
+            )
         return response.coordinator_id
 
     async def list_consumer_group_offsets(
@@ -535,16 +539,20 @@ class AIOKafkaAdminClient:
         if group_coordinator_id is None:
             group_coordinator_id = await self.find_coordinator(group_id)
         response = await self._send_request(request, group_coordinator_id)
-        if response.API_VERSION >= 2 and response.error_code:
-            raise for_code(response.error_code)(
-                f"Unable to get offsets for group {group_id}"
+        # OffsetFetch v2 added a top-level error, even when topics is empty.
+        group_error = getattr(response, "error_code", 0)
+        if group_error:
+            raise exception_for_code(
+                group_error, f"Unable to get offsets for group {group_id}"
             )
         response_dict = {}
         for topic, partitions in response.topics:
             for partition, offset, metadata, error_code in partitions:
                 if error_code:
-                    err = for_code(error_code)
-                    raise err(f"Unable to get offset info for {topic} and {partition}")
+                    raise exception_for_code(
+                        error_code,
+                        f"Unable to get offset info for {topic} and {partition}",
+                    )
                 tp = TopicPartition(topic, partition)
                 offset_plus_meta = OffsetAndMetadata(offset, metadata)
                 response_dict[tp] = offset_plus_meta
@@ -586,8 +594,7 @@ class AIOKafkaAdminClient:
             for topic, partitions, *_ in response.topics:
                 for partition_index, low_watermark, error_code, *_ in partitions:
                     if error_code:
-                        err = for_code(error_code)
-                        raise err
+                        raise exception_for_code(error_code)
                     responses[TopicPartition(topic, partition_index)] = low_watermark
         return responses
 

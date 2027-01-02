@@ -1,3 +1,4 @@
+include .ruff.toml
 include LICENSE
 include CHANGES.rst
 include README.rst

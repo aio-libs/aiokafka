@@ -60,7 +60,8 @@ from aiokafka.codec import (
     gzip_encode, snappy_encode, lz4_encode, zstd_encode,
     gzip_decode, snappy_decode, lz4_decode, zstd_decode
 )
-from aiokafka.errors import CorruptRecordException, UnsupportedCodecError
+from aiokafka.errors import UnsupportedCodecError
+from aiokafka.record.errors import RecordDecodeError
 
 from cpython cimport PyObject_GetBuffer, PyBuffer_Release, PyBUF_WRITABLE, \
                      PyBUF_SIMPLE, PyBUF_READ, Py_buffer, \
@@ -256,7 +257,7 @@ cdef class DefaultRecordBatch:
         """ Confirm that the slice is not outside buffer range
         """
         if pos + size > self._buffer.len:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 "Can't read {} bytes from pos {}".format(size, pos))
 
     cdef DefaultRecord _read_msg(self):
@@ -335,14 +336,14 @@ cdef class DefaultRecordBatch:
         self._check_bounds(pos, 1)
         cutil.decode_varint64(buf, &pos, &header_count)
         if header_count < 0:
-            raise CorruptRecordException("Found invalid number of record "
+            raise RecordDecodeError("Found invalid number of record "
                                          "headers {}".format(header_count))
         headers = []
         while header_count > 0:
             # Header key is of type String, that can't be None
             cutil.decode_varint64(buf, &pos, &key_len)
             if key_len < 0:
-                raise CorruptRecordException(
+                raise RecordDecodeError(
                     "Invalid negative header key size %d" % (key_len, ))
             self._check_bounds(pos, <Py_ssize_t> key_len)
             h_key = PyBytes_FromStringAndSize(
@@ -364,7 +365,7 @@ cdef class DefaultRecordBatch:
 
         # validate whether we have read all bytes in the current record
         if pos - start_pos != <Py_ssize_t> length:
-            raise CorruptRecordException(
+            raise RecordDecodeError(
                 "Invalid record size: expected to read {} bytes in record "
                 "payload, but instead read {}".format(length, pos - start_pos))
         self._pos = pos
@@ -380,7 +381,7 @@ cdef class DefaultRecordBatch:
     def __next__(self):
         if self._next_record_index >= self.num_records:
             if self._pos != self._buffer.len:
-                raise CorruptRecordException(
+                raise RecordDecodeError(
                     "{} unconsumed bytes after all records consumed".format(
                         self._buffer.len - self._pos))
             self._next_record_index = 0

@@ -6,6 +6,8 @@ from unittest import mock
 import pytest
 
 from aiokafka.client import AIOKafkaClient
+from aiokafka.client import errors as client_errors
+from aiokafka.consumer import errors as consumer_errors
 from aiokafka.consumer.fetcher import (
     READ_COMMITTED,
     READ_UNCOMMITTED,
@@ -18,12 +20,18 @@ from aiokafka.consumer.fetcher import (
 )
 from aiokafka.consumer.subscription_state import SubscriptionState
 from aiokafka.errors import (
+    KafkaStorageError,
     KafkaTimeoutError,
+    LeaderNotAvailableError,
+    NoError,
+    NoOffsetForPartitionError,
     NotLeaderForPartitionError,
     OffsetOutOfRangeError,
+    ReplicaNotAvailableError,
     TopicAuthorizationFailedError,
     UnknownError,
     UnknownTopicOrPartitionError,
+    UnrecognizedBrokerError,
 )
 from aiokafka.protocol.fetch import FetchRequest_v0 as FetchRequest
 from aiokafka.protocol.fetch import FetchResponse_v0 as FetchResponse
@@ -63,6 +71,34 @@ def test_fetch_result_and_error(loop):
     error = FetchError(error=OffsetOutOfRangeError({}), backoff=0)
 
     assert repr(error) == "<FetchError error=OffsetOutOfRangeError({})>"
+
+
+@pytest.mark.parametrize("resubscribe", [False, True])
+async def test_fetcher_assignment_lost_before_resuming(resubscribe):
+    async with contextlib.AsyncExitStack() as stack:
+        client = AIOKafkaClient(bootstrap_servers=[])
+        stack.push_async_callback(client.close)
+        subscriptions = SubscriptionState()
+        fetcher = Fetcher(client, subscriptions)
+        stack.push_async_callback(fetcher.close)
+
+        subscriptions.subscribe({"topic"})
+        await asyncio.sleep(0)  # Let the fetcher wait for assignment.
+
+        # Wake the fetcher, but invalidate the assignment before it resumes.
+        subscriptions.assign_from_subscribed(set())
+        subscriptions.unsubscribe()
+        if resubscribe:
+            subscriptions.subscribe({"topic"})
+        await asyncio.sleep(0)
+        assert not fetcher.error_future.done()
+
+        if not resubscribe:
+            subscriptions.subscribe({"topic"})
+        subscriptions.assign_from_subscribed(set())
+        await asyncio.sleep(0)
+        assert fetcher._wait_consume_future is not None
+        assert not fetcher.error_future.done()
 
 
 @pytest.mark.usefixtures("setup_test_class_serverless")
@@ -181,15 +217,29 @@ class TestFetcher(unittest.TestCase):
         self.assertTrue(needs_wakeup)
         self.assertIsNone(tp_state._position)
         self.assertIsInstance(fetcher._records[partition], FetchError)
-        fetcher._records.clear()
+        with self.assertRaises(NoOffsetForPartitionError) as cm:
+            await fetcher.next_record([partition])
+        assert isinstance(cm.exception, consumer_errors.NoOffsetForPartitionError)
+        self.assertEqual(cm.exception.partitions, {partition})
 
         # CASE: if _proc_offset_request errored, we will retry on another spin
-        fetcher._proc_offset_request.side_effect = UnknownError()
-        assignment, tp_state = reset_assignment()
-        tp_state.await_reset(OffsetResetStrategy.LATEST)
-        await fetcher._update_fetch_positions(assignment, 0, [partition])
-        self.assertIsNone(tp_state._position)
-        self.assertTrue(tp_state.awaiting_reset)
+        for error_type, expected_updates in (
+            (UnknownError, 0),
+            (NotLeaderForPartitionError, 1),
+        ):
+            with (
+                self.subTest(error=error_type.__name__),
+                mock.patch.object(
+                    client, "force_metadata_update", autospec=True
+                ) as update,
+            ):
+                fetcher._proc_offset_request.side_effect = error_type()
+                assignment, tp_state = reset_assignment()
+                tp_state.await_reset(OffsetResetStrategy.LATEST)
+                await fetcher._update_fetch_positions(assignment, 0, [partition])
+                self.assertIsNone(tp_state._position)
+                self.assertTrue(tp_state.awaiting_reset)
+                self.assertEqual(update.call_count, expected_updates)
 
         # CASE: reset 2 partitions separately, 1 will raise, 1 will get
         #       committed
@@ -292,21 +342,36 @@ class TestFetcher(unittest.TestCase):
         assignment = subscriptions.subscription.assignment
         tp_state = assignment.state_value(tp)
 
-        # error -> no partition found (UnknownTopicOrPartitionError)
+        # Errors requiring a metadata refresh
         subscriptions.seek(tp, 4)
         fetcher._records.clear()
-        fetch_response = FetchResponse([("test", [(0, 3, 9, raw_batch)])])
-        cc = client.force_metadata_update.call_count
-        needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
-        self.assertEqual(needs_wake_up, False)
-        self.assertEqual(client.force_metadata_update.call_count, cc + 1)
+        for error_type in (
+            UnknownTopicOrPartitionError,
+            NotLeaderForPartitionError,
+            ReplicaNotAvailableError,
+            KafkaStorageError,
+        ):
+            with self.subTest(error=error_type.__name__):
+                fetch_response = FetchResponse(
+                    [("test", [(0, error_type.errno, 9, raw_batch)])]
+                )
+                cc = client.force_metadata_update.call_count
+                needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
+                self.assertEqual(needs_wake_up, False)
+                self.assertEqual(client.force_metadata_update.call_count, cc + 1)
+                # No records or errors are buffered for the consumer.
+                self.assertEqual(fetcher._records, {})
+                # Retry fetching from the same offset.
+                self.assertEqual(tp_state.position, 4)
 
         # error -> topic auth failed (TopicAuthorizationFailedError)
         fetch_response = FetchResponse([("test", [(0, 29, 9, raw_batch)])])
         needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
         self.assertEqual(needs_wake_up, True)
-        with self.assertRaises(TopicAuthorizationFailedError):
+        with self.assertRaises(TopicAuthorizationFailedError) as cm:
             await fetcher.next_record([])
+        assert isinstance(cm.exception, client_errors.TopicAuthorizationFailedError)
+        self.assertEqual(cm.exception.unauthorized_topics, {"test"})
 
         # error -> unknown
         fetch_response = FetchResponse([("test", [(0, -1, 9, raw_batch)])])
@@ -326,8 +391,10 @@ class TestFetcher(unittest.TestCase):
         fetcher._default_reset_strategy = OffsetResetStrategy.NONE
         needs_wake_up = await fetcher._proc_fetch_request(assignment, 0, req)
         self.assertEqual(needs_wake_up, True)
-        with self.assertRaises(OffsetOutOfRangeError):
+        with self.assertRaises(OffsetOutOfRangeError) as cm:
             await fetcher.next_record([])
+        assert isinstance(cm.exception, consumer_errors.OffsetOutOfRangeError)
+        self.assertEqual(cm.exception.offsets, {tp: 4})
 
         await fetcher.close()
 
@@ -500,6 +567,7 @@ class TestFetcher(unittest.TestCase):
 
         subscriptions = SubscriptionState()
         fetcher = Fetcher(client, subscriptions)
+        self.add_cleanup(fetcher.close)
         tp0 = TopicPartition("topic", 0)
         tp1 = TopicPartition("topic", 1)
 
@@ -509,6 +577,12 @@ class TestFetcher(unittest.TestCase):
 
             with self.assertRaises(KafkaTimeoutError):
                 await fetcher.get_offsets_by_times({tp0: 0}, 1000)
+
+        # Metadata indicates the partition leader is unavailable.
+        with mock.patch.object(client.cluster, "leader_for_partition", return_value=-1):
+            with self.assertRaises(LeaderNotAvailableError) as cm:
+                await fetcher._proc_offset_requests({tp0: 0})
+            self.assertIn("topic 'topic', partition 0", str(cm.exception))
 
         # Broker returns UnsupportedForMessageFormatError
         with mock.patch.object(client, "send") as mocked:
@@ -538,8 +612,9 @@ class TestFetcher(unittest.TestCase):
                 )
 
             mocked.side_effect = mock_send
-            with self.assertRaises(NotLeaderForPartitionError):
+            with self.assertRaises(NotLeaderForPartitionError) as cm:
                 await fetcher._proc_offset_request(0, {"topic": (0, 1000)})
+            self.assertIn("topic 'topic', partition 0", str(cm.exception))
 
         # Broker returns UnknownTopicOrPartitionError
         with mock.patch.object(client, "send") as mocked:
@@ -554,11 +629,39 @@ class TestFetcher(unittest.TestCase):
             mocked.side_effect = mock_send
             with (
                 self.assertLogs("aiokafka.consumer.fetcher", "WARN") as cm,
-                self.assertRaises(UnknownTopicOrPartitionError),
+                self.assertRaises(UnknownTopicOrPartitionError) as caught,
             ):
                 await fetcher._proc_offset_request(0, {"topic": (0, 1000)})
             if cm is not None:
                 self.assertIn("Received unknown topic or partition error", cm.output[0])
+            self.assertIn("topic 'topic', partition 0", str(caught.exception))
+
+        # An unavailable replica requires a metadata refresh before retrying.
+        with (
+            mock.patch.object(
+                client,
+                "send",
+                side_effect=[
+                    OffsetResponse_v1(
+                        [("topic", [(0, ReplicaNotAvailableError.errno, -1, -1)])]
+                    ),
+                    OffsetResponse_v1([("topic", [(0, NoError.errno, 1000, 9999)])]),
+                ],
+            ),
+            mock.patch.object(client, "force_metadata_update") as update,
+        ):
+            offsets = await fetcher.get_offsets_by_times({tp0: 0}, 1000)
+            self.assertEqual(offsets, {tp0: OffsetAndTimestamp(9999, 1000)})
+            update.assert_called_once_with()
+
+        # A broker may return an error code introduced in a newer version.
+        response = OffsetResponse_v1([("topic", [(0, 32767, -1, -1)])])
+        with mock.patch.object(client, "send", return_value=response):
+            with self.assertRaises(UnrecognizedBrokerError) as cm:
+                await fetcher.get_offsets_by_times({tp0: 0}, 1000)
+            self.assertEqual(cm.exception.errno, 32767)
+            self.assertIn("topic 'topic', partition 0", str(cm.exception))
+            self.assertIn("broker 0", str(cm.exception))
 
     @run_until_complete
     async def test_solitary_abort_marker(self):

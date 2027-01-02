@@ -2,7 +2,7 @@
 Changelog
 =========
 
-0.16.0 (2026-??-??)
+0.16.0 (2027-??-??)
 ===================
 
 New features:
@@ -10,11 +10,20 @@ New features:
 * Introduce ``ProducerListener`` in ``aiokafka.listeners`` and allow multiple
   producer event listeners through ``listeners=[...]``. Preserve batch callback
   arguments and synchronous delivery (pr #1213 by @Gleb-Shipilov).
+* Expose structured data on authorization and consumer offset exceptions.
 
 Bugfixes:
 
 * Fix unexpected ``CancelledError`` during consumer shutdown after connection
   failures or immediately after startup (issues #647, #974, #1210).
+* Fix a race between partition assignment and unsubscribe that could crash the
+  fetcher and interrupt consumer shutdown.
+* Fix a race between subscribe and unsubscribe that could terminate the consumer
+  group coordinator task.
+* Raise coordinator errors in ``AIOKafkaAdminClient.list_consumer_group_offsets()``
+  instead of returning an empty mapping (pr #1242).
+* Fix the type annotation of ``ConsumerRecord.headers`` to allow ``None`` as a
+  header value (pr #1247).
 * Limit the record batches in each produce request to ``max_request_size``, as
   documented. Previously the producer sent every ready batch for a broker in one
   request, which could exceed the broker's ``socket.request.max.bytes``. As in
@@ -26,9 +35,20 @@ Bugfixes:
   ``max_request_size`` if you relied on larger requests (issue #1223).
 * Fix decoding of ``DescribeGroups`` v3 responses when describing multiple
   consumer groups (issue #1212)
-* Fix ``AIOKafkaAdminClient.list_consumer_group_offsets()`` returning empty
-  results on coordinator errors and raising the wrong exception for partition
-  errors.
+* Preserve unrecognized broker error codes in ``UnrecognizedBrokerError``.
+* Map Kafka error code 13 to a retriable ``NetworkException`` and retain
+  ``StaleLeaderEpochCodeError`` as an alias (issue #1093).
+* Map Kafka error code 90 to ``ProducerFenced`` and preserve code 47 in
+  ``InvalidProducerEpoch`` while retaining compatibility with existing
+  ``ProducerFenced`` handlers.
+* Retry broker-reported record corruption and raise non-retriable
+  ``RecordDecodeError`` for locally detected corruption.
+* Make ``ReplicaNotAvailableError``, ``ConcurrentTransactions``,
+  ``FetchSessionIdNotFound``, ``InvalidFetchSessionEpoch`` and ``ListenerNotFound``
+  retriable, with metadata refresh required for unavailable replicas and missing
+  listeners.
+* Fix metadata refresh on invalid metadata errors after produce batch expiry or
+  during offset reset, and on replica or storage errors in fetch responses.
 
 Breaking changes:
 
@@ -42,6 +62,10 @@ Security:
 * Reject negative or oversized response frame lengths before reading the frame
   body. Add a strict ``receive_message_max_bytes`` limit to consumers, producers,
   and admin clients, defaulting to 100 MiB.
+
+Improved Documentation:
+
+* Fix the release version displayed in the documentation.
 
 
 0.15.0 (2026-10-28)

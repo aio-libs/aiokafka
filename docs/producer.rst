@@ -156,8 +156,12 @@ across  multiple sessions of a single producer instance. It would typically be
 derived from the shard identifier in a partitioned, stateful, application. As
 such, it should be unique to each producer instance running within a
 partitioned application. Using the same `transactional_id` will cause the
-previous instance to raise an exception :exc:`~.ProducerFenced` that is not
-retriable and will force it to exit.
+previous instance to raise an exception :exc:`~aiokafka.errors.ProducerFenced`
+that is not retriable and will force it to exit. For backward compatibility,
+the producer also raises an exception catchable as both
+:exc:`~aiokafka.errors.InvalidProducerEpoch` and
+:exc:`~aiokafka.errors.ProducerFenced` if the broker reports an invalid
+producer epoch.
 
 Besides, the :meth:`~.AIOKafkaProducer.transaction` shortcut producer also
 supports a set of API's similar to ones in Java Client. See the

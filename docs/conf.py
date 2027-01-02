@@ -37,7 +37,9 @@ import re
 
 
 def get_release():
-    regexp = re.compile(r"^__version__\W*=\W*(?P<quote>['\"])([\d.abrcdev]+)(?P=quote)")
+    regexp = re.compile(
+        r"^__version__\W*=\W*(?P<quote>['\"])(?P<version>[\d.abrcdev]+)(?P=quote)"
+    )
     here = os.path.dirname(__file__)
     root = os.path.dirname(here)
     init_py = os.path.join(root, 'aiokafka', '__init__.py')
@@ -45,7 +47,7 @@ def get_release():
         for line in f:
             match = regexp.match(line)
             if match is not None:
-                return match.group(1)
+                return match.group('version')
         raise RuntimeError('Cannot find version in aiokafka/__init__.py')
 
 

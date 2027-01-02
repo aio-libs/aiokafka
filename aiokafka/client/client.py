@@ -5,8 +5,8 @@ import time
 import warnings
 from enum import IntEnum
 
-import aiokafka.errors as Errors
-from aiokafka import __version__
+from aiokafka import __version__, errors
+from aiokafka.client.errors import TopicAuthorizationFailedError
 from aiokafka.cluster import ClusterMetadata
 from aiokafka.conn import (
     DEFAULT_RECEIVE_MESSAGE_MAX_BYTES,
@@ -27,9 +27,6 @@ from aiokafka.protocol.coordination import FindCoordinatorRequest
 from aiokafka.protocol.metadata import MetadataRequest
 from aiokafka.protocol.produce import ProduceRequest
 from aiokafka.util import cancel_and_wait
-
-__all__ = ["AIOKafkaClient"]
-
 
 log = logging.getLogger("aiokafka")
 
@@ -523,7 +520,7 @@ class AIOKafkaClient:
             if (time.monotonic() - t0) > (self._request_timeout_ms / 1000):
                 raise UnknownTopicOrPartitionError()
             if topic in self.cluster.unauthorized_topics:
-                raise Errors.TopicAuthorizationFailedError(topic)
+                raise TopicAuthorizationFailedError(topic)
             await asyncio.sleep(self._retry_backoff)
 
     async def _maybe_wait_metadata(self):
@@ -549,8 +546,6 @@ class AIOKafkaClient:
         request = FindCoordinatorRequest(coordinator_key, coordinator_type)
         resp = await self.send(node_id, request)
         log.debug("Received group coordinator response %s", resp)
-        error_type = Errors.for_code(resp.error_code)
-        if error_type is not Errors.NoError:
-            err = error_type()
-            raise err
+        if resp.error_code != errors.NoError.errno:
+            raise errors.exception_for_code(resp.error_code)
         return resp.coordinator_id

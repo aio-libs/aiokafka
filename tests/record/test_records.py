@@ -3,6 +3,7 @@ import pytest
 from aiokafka.errors import CorruptRecordException
 from aiokafka.record import MemoryRecords
 from aiokafka.record._protocols import DefaultRecordProtocol, LegacyRecordProtocol
+from aiokafka.record.errors import RecordDecodeError
 
 # This is real live data from Kafka 11 broker
 record_batch_data_v2 = [
@@ -171,10 +172,12 @@ def test_memory_records_corrupt() -> None:
     assert records.size_in_bytes() == 3
     assert records.has_next() is False
 
-    with pytest.raises(CorruptRecordException):
+    with pytest.raises(CorruptRecordException) as exc_info:
         records = MemoryRecords(
             b"\x00\x00\x00\x00\x00\x00\x00\x03"  # Offset=3
             b"\x00\x00\x00\x03"  # Length=3
             b"\xfe\xb0\x1d",  # Some random bytes
         )
         records.next_batch()
+    assert isinstance(exc_info.value, RecordDecodeError)
+    assert not exc_info.value.retriable

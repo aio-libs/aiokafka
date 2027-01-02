@@ -7,6 +7,7 @@ __all__ = [  # noqa: RUF022
     "NoOffsetForPartitionError",
     "RecordTooLargeError",
     "ProducerClosed",
+    "UnrecognizedBrokerError",
     # Kafka Python errors
     "KafkaError",
     "IllegalStateError",
@@ -40,6 +41,7 @@ __all__ = [  # noqa: RUF022
     "MessageSizeTooLargeError",  # 10
     "StaleControllerEpochError",  # 11
     "OffsetMetadataTooLargeError",  # 12
+    "NetworkException",  # 13
     "StaleLeaderEpochCodeError",  # 13
     "GroupLoadInProgressError",  # 14
     "GroupCoordinatorNotAvailableError",  # 15
@@ -72,6 +74,7 @@ __all__ = [  # noqa: RUF022
     "InvalidRequestError",  # 42
     "UnsupportedForMessageFormatError",  # 43
     "PolicyViolationError",  # 44
+    "ProducerFenced",  # 90
     "KafkaUnavailableError",
     "KafkaTimeoutError",
     "KafkaConnectionError",
@@ -220,23 +223,6 @@ class ProducerClosed(KafkaError):
     pass
 
 
-class ProducerFenced(KafkaError):
-    """Another producer with the same transactional ID went online.
-    NOTE: As it seems this will be raised by Broker if transaction timeout
-    occurred also.
-    """
-
-    def __init__(
-        self,
-        msg: str = (
-            "There is a newer producer using the same transactional_id or"
-            "transaction timeout occurred (check that processing time is "
-            "below transaction_timeout_ms)"
-        ),
-    ) -> None:
-        super().__init__(msg)
-
-
 class BrokerResponseError(KafkaError):
     errno: int
     message: str
@@ -254,9 +240,33 @@ class NoError(BrokerResponseError):
 
 
 class UnknownError(BrokerResponseError):
+    """An unexpected server error reported by the broker."""
+
     errno = -1
     message = "UNKNOWN"
     description = "An unexpected server error."
+
+
+class UnrecognizedBrokerError(UnknownError):
+    """The broker returned an unrecognized error code.
+
+    The instance's ``errno`` contains the original broker error code.
+    """
+
+    description = "The broker returned an unrecognized error code."
+
+    def __init__(self, error_code: int, message: str | None = None) -> None:
+        if message is None:
+            super().__init__(error_code)
+        else:
+            super().__init__(error_code, message)
+        self.errno = error_code
+
+    def __str__(self) -> str:
+        result = f"[Error {self.errno}] {self.__class__.__name__}"
+        if len(self.args) > 1:
+            result += f": {self.args[1]}"
+        return result
 
 
 class OffsetOutOfRangeError(BrokerResponseError):
@@ -275,6 +285,7 @@ class CorruptRecordException(BrokerResponseError):
         "This message has failed its CRC checksum, exceeds the"
         " valid size, or is otherwise corrupt."
     )
+    retriable = True
 
 
 # Backward compatibility
@@ -344,9 +355,9 @@ class BrokerNotAvailableError(BrokerResponseError):
 class ReplicaNotAvailableError(BrokerResponseError):
     errno = 9
     message = "REPLICA_NOT_AVAILABLE"
-    description = (
-        "If replica is expected on a broker, but is not (this can be safely ignored)."
-    )
+    description = "The replica is not available for the requested topic-partition."
+    retriable = True
+    invalid_metadata = True
 
 
 class MessageSizeTooLargeError(BrokerResponseError):
@@ -374,11 +385,17 @@ class OffsetMetadataTooLargeError(BrokerResponseError):
     )
 
 
-# TODO is this deprecated?
-# https://cwiki.apache.org/confluence/display/KAFKA/A+Guide+To+The+Kafka+Protocol#AGuideToTheKafkaProtocol-ErrorCodes
-class StaleLeaderEpochCodeError(BrokerResponseError):
+class NetworkException(BrokerResponseError):
     errno = 13
-    message = "STALE_LEADER_EPOCH_CODE"
+    message = "NETWORK_EXCEPTION"
+    description = "The server disconnected before a response was received."
+    retriable = True
+    invalid_metadata = True
+
+
+# Backward compatibility
+# TODO: Remove this alias in a future breaking release.
+StaleLeaderEpochCodeError = NetworkException
 
 
 class GroupLoadInProgressError(BrokerResponseError):
@@ -707,6 +724,7 @@ class ConcurrentTransactions(BrokerResponseError):
         "The producer attempted to update a transaction while another "
         "concurrent operation on the same transaction was ongoing"
     )
+    retriable = True
 
 
 class TransactionCoordinatorFenced(BrokerResponseError):
@@ -841,12 +859,14 @@ class FetchSessionIdNotFound(BrokerResponseError):
     errno = 70
     message = "FETCH_SESSION_ID_NOT_FOUND"
     description = "The fetch session ID was not found"
+    retriable = True
 
 
 class InvalidFetchSessionEpoch(BrokerResponseError):
     errno = 71
     message = "INVALID_FETCH_SESSION_EPOCH"
     description = "The fetch session epoch is invalid"
+    retriable = True
 
 
 class ListenerNotFound(BrokerResponseError):
@@ -856,6 +876,8 @@ class ListenerNotFound(BrokerResponseError):
         "There is no listener on the leader broker that matches the"
         " listener on which metadata request was processed"
     )
+    retriable = True
+    invalid_metadata = True
 
 
 class MemberIdRequired(BrokerResponseError):
@@ -875,6 +897,14 @@ class FencedInstanceIdError(BrokerResponseError):
     )
 
 
+class ProducerFenced(BrokerResponseError):
+    """Another producer with the same transactional ID has fenced this one."""
+
+    errno = 90
+    message = "PRODUCER_FENCED"
+    description = "Another producer with the same transactional ID has fenced this one."
+
+
 _T = TypeVar("_T", bound=type)
 
 
@@ -884,8 +914,19 @@ def _iter_subclasses(cls: _T) -> Iterable[_T]:
         yield from _iter_subclasses(subclass)
 
 
-kafka_errors = {x.errno: x for x in _iter_subclasses(BrokerResponseError)}
+# UnrecognizedBrokerError and higher-level exception subclasses inherit their
+# class-level protocol codes without registering a separate protocol error.
+kafka_errors = {
+    cls.errno: cls
+    for cls in _iter_subclasses(BrokerResponseError)
+    if "errno" in cls.__dict__
+}
 
 
-def for_code(error_code: int) -> type[BrokerResponseError]:
-    return kafka_errors.get(error_code, UnknownError)
+def exception_for_code(
+    error_code: int, message: str | None = None
+) -> BrokerResponseError:
+    error_type = kafka_errors.get(error_code)
+    if error_type is None:
+        return UnrecognizedBrokerError(error_code, message)
+    return error_type() if message is None else error_type(message)
