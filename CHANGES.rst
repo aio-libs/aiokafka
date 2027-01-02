@@ -2,7 +2,7 @@
 Changelog
 =========
 
-0.16.0 (2026-??-??)
+0.16.0 (2027-??-??)
 ===================
 
 New features:
@@ -20,6 +20,8 @@ Bugfixes:
   fetcher and interrupt consumer shutdown.
 * Fix a race between subscribe and unsubscribe that could terminate the consumer
   group coordinator task.
+* Fix the type annotation of ``ConsumerRecord.headers`` to allow ``None`` as a
+  header value (pr #1247).
 * Limit the record batches in each produce request to ``max_request_size``, as
   documented. Previously the producer sent every ready batch for a broker in one
   request, which could exceed the broker's ``socket.request.max.bytes``. As in
@@ -58,6 +60,10 @@ Security:
 * Reject negative or oversized response frame lengths before reading the frame
   body. Add a strict ``receive_message_max_bytes`` limit to consumers, producers,
   and admin clients, defaulting to 100 MiB.
+
+Improved Documentation:
+
+* Fix the release version displayed in the documentation.
 
 
 0.15.0 (2026-10-28)
