@@ -1,5 +1,5 @@
 ruff==0.17.8
-mypy==1.19.0
+mypy==2.5.0
 zizmor==0.10.0
 pytest==9.0.2
 pytest-cov==7.0.0

@@ -91,4 +91,3 @@ strict_equality = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 follow_imports = "silent"  # FIXME Remove after adding annotations
-local_partial_types = true  # TODO Remove when it becomes default
