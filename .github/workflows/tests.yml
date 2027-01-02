@@ -12,11 +12,16 @@ on:
   pull_request:
     branches: [ master ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   test-sanity:
+    name: Sanity checks
 
     runs-on: ubuntu-latest
 
@@ -71,6 +76,7 @@ jobs:
         make -C docs html
 
   test-windows:
+    name: Test Windows (Python ${{ matrix.python }})
     needs: test-sanity
     runs-on: windows-latest
 
@@ -129,6 +135,7 @@ jobs:
       if: ${{ always() }}
 
   test-mac:
+    name: Test macOS (Python ${{ matrix.python }})
     needs: test-sanity
     runs-on: macos-latest
 
@@ -187,6 +194,7 @@ jobs:
       if: ${{ always() }}
 
   test-linux:
+    name: Test Linux (Python ${{ matrix.python }}, Kafka ${{ matrix.kafka }})
     needs: test-sanity
     runs-on: ubuntu-latest
 

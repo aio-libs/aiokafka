@@ -905,10 +905,10 @@ class ProducerFenced(BrokerResponseError):
     description = "Another producer with the same transactional ID has fenced this one."
 
 
-_T = TypeVar("_T", bound=type)
+_T = TypeVar("_T")
 
 
-def _iter_subclasses(cls: _T) -> Iterable[_T]:
+def _iter_subclasses(cls: type[_T]) -> Iterable[type[_T]]:
     for subclass in cls.__subclasses__():
         yield subclass
         yield from _iter_subclasses(subclass)
