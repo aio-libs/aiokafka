@@ -1,0 +1,1 @@
+Report producer buffer waits to listeners even when the measured duration is zero.

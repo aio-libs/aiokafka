@@ -271,7 +271,11 @@ async def test_producer_listener_records_acks_zero_completion():
 
 
 @pytest.mark.asyncio
-async def test_producer_listener_records_buffer_wait():
+@pytest.mark.parametrize("elapsed", [0.0, 0.25])
+async def test_producer_listener_records_buffer_wait(monkeypatch, elapsed):
+    clock = mock.Mock()
+    clock.monotonic.return_value = 100.0
+    monkeypatch.setattr("aiokafka.producer.message_accumulator.time", clock)
     tp = TopicPartition("test-topic", 0)
     collector = RecordingMetricsCollector()
     accumulator = MessageAccumulator(
@@ -288,8 +292,9 @@ async def test_producer_listener_records_buffer_wait():
     add_task = asyncio.create_task(
         accumulator.add_message(tp, None, b"hello", timeout=2)
     )
-    await asyncio.sleep(0.02)
+    await asyncio.sleep(0)
     assert not add_task.done()
+    clock.monotonic.return_value += elapsed
 
     accumulator.drain_by_nodes(ignore_nodes=[])
     await add_task
@@ -300,11 +305,15 @@ async def test_producer_listener_records_buffer_wait():
     assert len(buffer_wait_events) == 1
     assert buffer_wait_events[0][1] == "test-topic"
     assert buffer_wait_events[0][2] == 0
-    assert buffer_wait_events[0][3] > 0
+    assert buffer_wait_events[0][3] == elapsed
 
 
 @pytest.mark.asyncio
-async def test_producer_listener_records_add_batch_buffer_wait():
+@pytest.mark.parametrize("elapsed", [0.0, 0.25])
+async def test_producer_listener_records_add_batch_buffer_wait(monkeypatch, elapsed):
+    clock = mock.Mock()
+    clock.monotonic.return_value = 100.0
+    monkeypatch.setattr("aiokafka.producer.message_accumulator.time", clock)
     tp = TopicPartition("test-topic", 0)
     collector = RecordingMetricsCollector()
     accumulator = MessageAccumulator(
@@ -319,8 +328,9 @@ async def test_producer_listener_records_add_batch_buffer_wait():
     add_task = asyncio.create_task(
         accumulator.add_batch(accumulator.create_builder(), tp, timeout=2)
     )
-    await asyncio.sleep(0.02)
+    await asyncio.sleep(0)
     assert not add_task.done()
+    clock.monotonic.return_value += elapsed
 
     batches, _ = accumulator.drain_by_nodes(ignore_nodes=[])
     batches[0][tp].done_noack()
@@ -335,7 +345,7 @@ async def test_producer_listener_records_add_batch_buffer_wait():
     ]
     assert len(buffer_wait_events) == 1
     assert buffer_wait_events[0][1:3] == ("test-topic", 0)
-    assert buffer_wait_events[0][3] > 0
+    assert buffer_wait_events[0][3] == elapsed
 
 
 @pytest.mark.asyncio

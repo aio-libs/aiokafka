@@ -482,7 +482,7 @@ class MessageAccumulator:
         If batch is already full this method waits (`timeout` seconds maximum)
         until batch is drained by send task
         """
-        total_wait_time = 0.0
+        total_wait_time: float | None = None
         try:
             while True:
                 if self._closed:
@@ -513,7 +513,7 @@ class MessageAccumulator:
                     await batch.wait_drain(timeout)
                 finally:
                     wait_time = time.monotonic() - start
-                    total_wait_time += wait_time
+                    total_wait_time = (total_wait_time or 0.0) + wait_time
                     timeout -= wait_time
                 if timeout <= 0:
                     raise KafkaTimeoutError()
@@ -521,7 +521,8 @@ class MessageAccumulator:
             self._report_buffer_wait(tp, total_wait_time)
 
     def _report_buffer_wait(self, tp, wait_seconds):
-        if wait_seconds > 0:
+        # A real wait may start and finish within the same clock tick.
+        if wait_seconds is not None:
             _call_listeners(
                 self._callbacks.get("on_buffer_wait", ()),
                 topic=tp.topic,
@@ -710,7 +711,7 @@ class MessageAccumulator:
         if self._exception is not None:
             raise copy.copy(self._exception)
 
-        total_wait_time = 0.0
+        total_wait_time: float | None = None
         try:
             while timeout > 0:
                 pending = self._batches.get(tp)
@@ -720,7 +721,7 @@ class MessageAccumulator:
                         await pending[-1].wait_drain(timeout=timeout)
                     finally:
                         wait_time = time.monotonic() - start
-                        total_wait_time += wait_time
+                        total_wait_time = (total_wait_time or 0.0) + wait_time
                         timeout -= wait_time
                 else:
                     batch = self._append_batch(builder, tp)
